@@ -1,0 +1,30 @@
+# 引号修复示例
+
+这是一段模拟 AI 输出的中文 Markdown 文本。
+
+AI 倾向于使用直引号 “ 或者双左引号 ” “,这并不符合中文的排版规范。
+
+## 段落示例
+
+她说: “今天天气真好”,然后 “我们出去走走吧”。
+他说: “好啊,不如去公园”。
+“完美的周末”,她想。
+
+## 英文段落
+
+He said: “Hello, World”. She replied: ‘Hi there’.
+The “AI” often produces “nested ‘quotes’” incorrectly.
+
+## 代码示例 (不应被修改)
+
+```python
+print("Hello, World")
+name = 'Alice'
+message = "She said \"Hello\" to him"
+```
+
+行内代码 `print("hi")` 也不应被改。
+
+## 混合情况
+
+《他说“你好”》这才是规范写法。

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quote-fixer"
+version = "0.1.0"
+description = "修复 AI 输出文本中错误的引号,转换为规范的中英文弯引号"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "quote_fixer" }]
+dependencies = [
+    "python-docx>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = []
+
+[project.scripts]
+quote-fixer = "quote_fixer.cli:main"
+
+[tool.setuptools]
+packages = ["quote_fixer"]

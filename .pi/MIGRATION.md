@@ -1,0 +1,51 @@
+# quote_fixer 迁移说明（Windows → Linux）
+
+> 迁移日期：2026-11-07
+> 旧路径：`C:\6810\CSFun\quote_fixer`（会话当时建在 `C:\6810\CSFun` 根目录）
+> 新路径：`/home/yuanyou/Projects/quote_fixer`
+
+## 1. 原始对话记录
+
+- 完整 pi 会话（JSONL，129 条事件）：`.pi/chat/2026-10-09T07-28-32-143Z_01a11f90-498f-7d48-8c61-b157bd741730.jsonl`
+- 已导入 pi 会话目录并改写 `cwd`，可直接续聊：
+  `~/.pi/agent/sessions/--home-yuanyou-Projects-quote_fixer--/`
+
+## 2. 原始需求
+
+> 新建一个文件夹，做一个 引号 fixer：AI 输出内容倾向于使用直引号或双左引号，而人类一般用单双左右引号。
+> 写一个程序，修复 txt、md，甚至 docx 中的引号问题。
+
+## 3. 会话中确定的方案
+
+- 包名/目录：`quote_fixer/`，CLI + Python API 双入口
+- 纯文本支持：`.txt / .md / .rst / .markdown / .text`
+- docx 支持：`docx_utils.py`，含表格、页眉页脚
+- 中英文环境自动检测；CJK 两种风格：`curly`（默认 “ ” ‘ ’）、`corner`（「」『』）
+- 修复 AI 典型错误：直引号 → 弯引号；双左 / 双右 → 正确开闭配对
+- 默认跳过 Markdown 代码块（不破坏代码）
+- 文件划分：`quote_fixer/{__init__,core,docx_utils,cli}.py` + `tests/test_core.py` + `examples/before.txt`
+
+## 4. 当前状态
+
+功能已完整实现并写过测试，**但不是 git 仓库**，也没有在 Linux 上跑过。
+
+Linux 上建议：
+
+```bash
+cd ~/Projects/quote_fixer
+git init && git add -A && git commit -m "feat: quote_fixer 初始版本迁移自 Windows"
+python3 -m venv .venv && . .venv/bin/activate
+pip install -e .          # 国内可加 -i https://mirrors.aliyun.com/pypi/simple/
+pytest -q
+```
+
+- `requirements.txt` / `pyproject.toml` 已存在；`python-docx` 是 docx 支持的可选依赖
+- 纯文本部分零依赖，只用 docx 时才需要 `python-docx`
+- `examples/before.txt` 是演示样例，可用 `quote-fixer` 命令跑一遍确认效果
+
+## 5. 可做的增强（尚未讨论过）
+
+- [ ] 表格 / 列表 / 代码围栏等 Markdown 结构的更精细上下文识别（引号配对不要跨段落）
+- [ ] 直引号在「强调」语义下的保留策略（如 Markdown 的 `**"x"**`）
+- [ ] 批量处理整个目录、原地写回与 `--dry-run`
+- [ ] 处理中英文混排时引号风格切换的边界（已按环境检测，但可再细化）
