@@ -25,27 +25,30 @@
 - 默认跳过 Markdown 代码块（不破坏代码）
 - 文件划分：`quote_fixer/{__init__,core,docx_utils,cli}.py` + `tests/test_core.py` + `examples/before.txt`
 
-## 4. 当前状态
+## 4. 当前状态（2026-11-07 已在 Linux 上跑通 ✅）
 
-功能已完整实现并写过测试，**但不是 git 仓库**，也没有在 Linux 上跑过。
+- 已是 git 仓库：首个提交 `e5f3661 feat: quote_fixer 初始版本（迁移自 Windows，含 MIGRATION.md）`
+- 已在 Linux 上验证：单元测试 23/23 通过，CLI（txt/md）与 `.docx` 处理均正常
+- 虚拟环境：项目内 `.venv/`（uv 创建，CPython 3.12），已 `pip install -e .`（含 `python-docx`）
 
-Linux 上建议：
+Linux 上复现步骤：
 
 ```bash
 cd ~/Projects/quote_fixer
-git init && git add -A && git commit -m "feat: quote_fixer 初始版本迁移自 Windows"
-python3 -m venv .venv && . .venv/bin/activate
-pip install -e .          # 国内可加 -i https://mirrors.aliyun.com/pypi/simple/
-pytest -q
+uv venv --python 3.12                      # 或 python3 -m venv .venv
+UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/ uv pip install -e .
+.venv/bin/python -m unittest tests.test_core -v
 ```
 
 - `requirements.txt` / `pyproject.toml` 已存在；`python-docx` 是 docx 支持的可选依赖
 - 纯文本部分零依赖，只用 docx 时才需要 `python-docx`
 - `examples/before.txt` 是演示样例，可用 `quote-fixer` 命令跑一遍确认效果
+- `examples/2026-11-07.md` 已用本工具就地修复（16 个直双引号 → 弯引号），并验证幂等（再跑一次 0 改动）
 
 ## 5. 可做的增强（尚未讨论过）
 
 - [ ] 表格 / 列表 / 代码围栏等 Markdown 结构的更精细上下文识别（引号配对不要跨段落）
 - [ ] 直引号在「强调」语义下的保留策略（如 Markdown 的 `**"x"**`）
-- [ ] 批量处理整个目录、原地写回与 `--dry-run`
+- [x] 批量处理整个目录、原地写回与 `--dry-run`（`cli.py` 已实现 `-r` / `-i` / `--dry-run`）
 - [ ] 处理中英文混排时引号风格切换的边界（已按环境检测，但可再细化）
+- [ ] CLI 的改动计数目前统计的是"文件数"，文案 `共修改 N 处` 易误读为"引号处数"

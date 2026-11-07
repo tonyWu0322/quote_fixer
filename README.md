@@ -22,10 +22,17 @@ AI 倾向于使用直引号 `"` `'` 或不一致的弯引号(比如 `"..."` `"..
 ## 📦 安装
 
 ```bash
-pip install -e .
-# 或
-pip install python-docx
+# 推荐:项目内虚拟环境(不污染全局)
+uv venv --python 3.12
+UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/ uv pip install -e .
+
+# 或用标准 venv
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e .          # 国内可加 -i https://mirrors.aliyun.com/pypi/simple/
 ```
+
+Windows 下把 `source .venv/bin/activate` 换成 `.venv\Scripts\activate`。
+纯文本处理零依赖;只有处理 `.docx` 时才需要 `python-docx`。
 
 ## 🚀 使用
 
@@ -106,7 +113,7 @@ quote-fixer -i report.docx  # 原地修改
 ## 🧪 测试
 
 ```bash
-python -m unittest tests.test_core
+python -m unittest tests.test_core -v
 ```
 
 ## 📝 已知限制
