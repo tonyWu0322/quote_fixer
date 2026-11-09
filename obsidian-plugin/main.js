@@ -259,6 +259,8 @@ function tokenize(text) {
 }
 var INLINE_CODE_RE = /(`+)([^`\n]*?)\1/g;
 var INLINE_MATH_RE = /\$[^$\n]+\$/g;
+var INLINE_HTML_RE = /<\/?[A-Za-z][^<>\n]*>/g;
+var LINK_DEST_RE = /(\[[^\]\n]*\])\(([^)\n]*)\)/g;
 function encodeMask(index) {
   let digits = "";
   for (const d of String(index)) digits += MASK_DIGITS[Number(d)];
@@ -309,11 +311,12 @@ function startsNewBlock(body) {
   return false;
 }
 function fixText(text, options = {}) {
-  var _a, _b, _c, _d;
+  var _a, _b, _c, _d, _e;
   const cjkStyle = (_a = options.cjkStyle) != null ? _a : "curly";
   const protectCode = (_b = options.protectCode) != null ? _b : true;
   const protectMath = (_c = options.protectMath) != null ? _c : true;
   const protectFrontmatter = (_d = options.protectFrontmatter) != null ? _d : true;
+  const protectHtml = (_e = options.protectHtml) != null ? _e : true;
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
   const out = new Array(lines.length).fill("");
@@ -323,6 +326,8 @@ function fixText(text, options = {}) {
   let inFrontmatter = false;
   let fence = null;
   let inMath = false;
+  let inHtmlComment = false;
+  let inHtmlBlock = false;
   let block = [];
   const flushBlock = () => {
     if (!block.length) return;
@@ -368,6 +373,28 @@ function fixText(text, options = {}) {
       out[i] = raw;
       continue;
     }
+    if (protectHtml) {
+      if (inHtmlComment) {
+        out[i] = raw;
+        if (trimmed.includes("-->")) inHtmlComment = false;
+        continue;
+      }
+      if (trimmed.startsWith("<!--")) {
+        inHtmlComment = !trimmed.includes("-->");
+        out[i] = raw;
+        continue;
+      }
+      if (inHtmlBlock) {
+        out[i] = raw;
+        if (trimmed === "") inHtmlBlock = false;
+        continue;
+      }
+      if (/^<[A-Za-z]/.test(trimmed)) {
+        inHtmlBlock = true;
+        out[i] = raw;
+        continue;
+      }
+    }
     if (protectCode && /^(?: {4}|\t)/.test(raw)) {
       const { body } = splitPrefix(raw);
       const isListContinuation = /^(?:[-*+]|\d{1,9}[.)])\s+/.test(body.trim());
@@ -388,6 +415,16 @@ function fixText(text, options = {}) {
       masked = masked.replace(INLINE_MATH_RE, (m) => {
         map.push(m);
         return encodeMask(map.length - 1);
+      });
+    }
+    if (protectHtml) {
+      masked = masked.replace(INLINE_HTML_RE, (m) => {
+        map.push(m);
+        return encodeMask(map.length - 1);
+      });
+      masked = masked.replace(LINK_DEST_RE, (_m, head, dest) => {
+        map.push(dest);
+        return head + "(" + encodeMask(map.length - 1) + ")";
       });
     }
     const split = splitPrefix(masked);
@@ -456,6 +493,7 @@ var DEFAULT_SETTINGS = {
   protectCode: true,
   protectMath: true,
   protectFrontmatter: true,
+  protectHtml: true,
   fixOnSave: false,
   showNotice: true,
   vaultScope: "all"
@@ -539,7 +577,8 @@ var QuoteFixerPlugin = class extends import_obsidian.Plugin {
       cjkStyle: this.settings.cjkStyle,
       protectCode: this.settings.protectCode,
       protectMath: this.settings.protectMath,
-      protectFrontmatter: this.settings.protectFrontmatter
+      protectFrontmatter: this.settings.protectFrontmatter,
+      protectHtml: this.settings.protectHtml
     };
   }
   // ------------------------------------------------------------------
@@ -667,6 +706,12 @@ var QuoteFixerSettingTab = class extends import_obsidian.PluginSettingTab {
     new import_obsidian.Setting(containerEl).setName("\u4FDD\u62A4 YAML frontmatter").setDesc("\u4E0D\u4FEE\u6539\u6587\u4EF6\u5934\u90E8\u7684 --- frontmatter,\u907F\u514D\u7834\u574F YAML \u89E3\u6790").addToggle(
       (t) => t.setValue(this.plugin.settings.protectFrontmatter).onChange(async (value) => {
         this.plugin.settings.protectFrontmatter = value;
+        await this.plugin.saveSettings();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("\u4FDD\u62A4 HTML \u4E0E\u94FE\u63A5\u6807\u9898").setDesc('\u4E0D\u4FEE\u6539 <div class="x"> \u4E4B\u7C7B\u7684 HTML \u5C5E\u6027\u3001<!-- \u6CE8\u91CA -->\u3001\u4EE5\u53CA [\u94FE\u63A5](url "\u6807\u9898") \u7684\u6807\u9898').addToggle(
+      (t) => t.setValue(this.plugin.settings.protectHtml).onChange(async (value) => {
+        this.plugin.settings.protectHtml = value;
         await this.plugin.saveSettings();
       })
     );

@@ -64,6 +64,11 @@ const cases: Case[] = [
   },
   { name: '保护数学块', input: '公式:\n\n$$\nE = mc^2 "x"\n$$\n\n正文 "引号"。' },
   { name: '保护行内数学', input: '公式 $a = "b"$ 结束,还有 "引号"。' },
+  { name: '保护 HTML 块', input: '<html lang="zh-CN">\n内容 "引号"\n</html>' },
+  { name: '保护行内 HTML 标签', input: '正文 <span class="a">文字</span> 还有 "引号"。' },
+  { name: '保护 HTML 注释', input: '<!-- 注释 "x" -->\n正文 "y"。' },
+  { name: '保护链接标题', input: '[链接](https://a.b/c "标题")' },
+  { name: '链接文字里的引号要修', input: '见 [说明"文档"](https://a.b/c) 结束' },
 
   // ---- 段落 / 结构 ----
   { name: '跨行引号(段落级配对)', input: '"第一行\n第二行"' },

@@ -27,6 +27,8 @@ export interface FixOptions {
   protectMath?: boolean;
   /** 是否保护 YAML frontmatter(默认 true) */
   protectFrontmatter?: boolean;
+  /** 是否保护 HTML(块 / 行内标签 / 注释)(默认 true) */
+  protectHtml?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -341,6 +343,10 @@ function tokenize(text: string): Token[] {
 // ---------------------------------------------------------------------------
 const INLINE_CODE_RE = /(`+)([^`\n]*?)\1/g;
 const INLINE_MATH_RE = /\$[^$\n]+\$/g;
+/** 行内 HTML 标签:<tag attr="value"> */
+const INLINE_HTML_RE = /<\/?[A-Za-z][^<>\n]*>/g;
+/** Markdown 链接 / 图片的目标部分:[text](url "title") —— 标题里的引号是语法,不能动 */
+const LINK_DEST_RE = /(\[[^\]\n]*\])\(([^)\n]*)\)/g;
 
 function encodeMask(index: number): string {
   let digits = '';
@@ -422,6 +428,7 @@ export function fixText(text: string, options: FixOptions = {}): string {
   const protectCode = options.protectCode ?? true;
   const protectMath = options.protectMath ?? true;
   const protectFrontmatter = options.protectFrontmatter ?? true;
+  const protectHtml = options.protectHtml ?? true;
 
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const lines = text.split(/\r?\n/);
@@ -434,6 +441,8 @@ export function fixText(text: string, options: FixOptions = {}): string {
   let inFrontmatter = false;
   let fence: string | null = null; // 当前代码围栏标记
   let inMath = false;
+  let inHtmlComment = false;
+  let inHtmlBlock = false;
 
   let block: number[] = [];
 
@@ -488,6 +497,31 @@ export function fixText(text: string, options: FixOptions = {}): string {
       continue;
     }
 
+    // ---- HTML 注释 ----
+    if (protectHtml) {
+      if (inHtmlComment) {
+        out[i] = raw;
+        if (trimmed.includes('-->')) inHtmlComment = false;
+        continue;
+      }
+      if (trimmed.startsWith('<!--')) {
+        inHtmlComment = !trimmed.includes('-->');
+        out[i] = raw;
+        continue;
+      }
+      // ---- HTML 块(CommonMark: 以 <标签名 开头,到空行结束) ----
+      if (inHtmlBlock) {
+        out[i] = raw;
+        if (trimmed === '') inHtmlBlock = false;
+        continue;
+      }
+      if (/^<[A-Za-z]/.test(trimmed)) {
+        inHtmlBlock = true;
+        out[i] = raw;
+        continue;
+      }
+    }
+
     // ---- 缩进代码块(列表项的续行不算) ----
     if (protectCode && /^(?: {4}|\t)/.test(raw)) {
       const { body } = splitPrefix(raw);
@@ -511,6 +545,16 @@ export function fixText(text: string, options: FixOptions = {}): string {
       masked = masked.replace(INLINE_MATH_RE, (m) => {
         map.push(m);
         return encodeMask(map.length - 1);
+      });
+    }
+    if (protectHtml) {
+      masked = masked.replace(INLINE_HTML_RE, (m) => {
+        map.push(m);
+        return encodeMask(map.length - 1);
+      });
+      masked = masked.replace(LINK_DEST_RE, (_m, head: string, dest: string) => {
+        map.push(dest);
+        return head + '(' + encodeMask(map.length - 1) + ')';
       });
     }
 

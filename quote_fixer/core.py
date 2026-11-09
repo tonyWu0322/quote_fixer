@@ -98,6 +98,10 @@ _MASK_DIGITS = ''
 
 _INLINE_CODE_RE = re.compile(r'(`+)([^`\n]*?)\1')
 _INLINE_MATH_RE = re.compile(r'\$[^$\n]+\$')
+# 行内 HTML 标签:<tag attr="value">
+_INLINE_HTML_RE = re.compile(r'</?[A-Za-z][^<>\n]*>')
+# Markdown 链接 / 图片的目标部分:[text](url "title") —— 标题里的引号是语法,不能动
+_LINK_DEST_RE = re.compile(r'(\[[^\]\n]*\])\(([^)\n]*)\)')
 _MASK_RE = re.compile(_MASK_OPEN + r'([' + _MASK_DIGITS + r']*)' + _MASK_CLOSE)
 
 
@@ -499,7 +503,8 @@ def fix_text(text: str,
              cjk_style: CjkStyle = 'curly',
              skip_code: bool = True,
              protect_math: bool = True,
-             protect_frontmatter: bool = True) -> str:
+             protect_frontmatter: bool = True,
+             protect_html: bool = True) -> str:
     """
     修复文本中的引号。
 
@@ -511,6 +516,7 @@ def fix_text(text: str,
         skip_code: 是否跳过 Markdown 代码块(``` 围栏、缩进代码、行内 `code`)。默认 True。
         protect_math: 是否保护数学公式($$ 块 / $行内$)。默认 True。
         protect_frontmatter: 是否保护 YAML frontmatter。默认 True。
+        protect_html: 是否保护 HTML(块 / 行内标签 / 注释)与链接标题。默认 True。
 
     Returns:
         修复后的文本
@@ -529,6 +535,8 @@ def fix_text(text: str,
     in_frontmatter = False
     fence: Optional[str] = None
     in_math = False
+    in_html_comment = False
+    in_html_block = False
     block: list[int] = []
 
     def flush_block() -> None:
@@ -578,6 +586,28 @@ def fix_text(text: str,
             out[i] = raw
             continue
 
+        # ---- HTML 注释 ----
+        if protect_html:
+            if in_html_comment:
+                out[i] = raw
+                if '-->' in trimmed:
+                    in_html_comment = False
+                continue
+            if trimmed.startswith('<!--'):
+                in_html_comment = '-->' not in trimmed
+                out[i] = raw
+                continue
+            # ---- HTML 块(CommonMark: 以 <标签名 开头,到空行结束) ----
+            if in_html_block:
+                out[i] = raw
+                if trimmed == '':
+                    in_html_block = False
+                continue
+            if re.match(r'^<[A-Za-z]', trimmed):
+                in_html_block = True
+                out[i] = raw
+                continue
+
         # ---- 缩进代码块(列表项的续行不算) ----
         if skip_code and re.match(r'^(?: {4}|\t)', raw):
             body = _split_prefix(raw).body
@@ -598,6 +628,16 @@ def fix_text(text: str,
                 mapping.append(m.group(0))
                 return _encode_mask(len(mapping) - 1)
             masked = _INLINE_MATH_RE.sub(repl_math, masked)
+        if protect_html:
+            def repl_html(m: re.Match) -> str:
+                mapping.append(m.group(0))
+                return _encode_mask(len(mapping) - 1)
+            masked = _INLINE_HTML_RE.sub(repl_html, masked)
+
+            def repl_link(m: re.Match) -> str:
+                mapping.append(m.group(2))
+                return m.group(1) + '(' + _encode_mask(len(mapping) - 1) + ')'
+            masked = _LINK_DEST_RE.sub(repl_link, masked)
 
         split = _split_prefix(masked)
         prefixes[i] = split.prefix

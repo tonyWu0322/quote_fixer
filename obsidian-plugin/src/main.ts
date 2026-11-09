@@ -21,6 +21,8 @@ export interface QuoteFixerSettings {
   protectMath: boolean;
   /** 保护 YAML frontmatter */
   protectFrontmatter: boolean;
+  /** 保护 HTML 与链接标题 */
+  protectHtml: boolean;
   /** 保存时自动修复 */
   fixOnSave: boolean;
   /** 操作后弹出提示 */
@@ -34,6 +36,7 @@ const DEFAULT_SETTINGS: QuoteFixerSettings = {
   protectCode: true,
   protectMath: true,
   protectFrontmatter: true,
+  protectHtml: true,
   fixOnSave: false,
   showNotice: true,
   vaultScope: 'all',
@@ -127,6 +130,7 @@ export default class QuoteFixerPlugin extends Plugin {
       protectCode: this.settings.protectCode,
       protectMath: this.settings.protectMath,
       protectFrontmatter: this.settings.protectFrontmatter,
+      protectHtml: this.settings.protectHtml,
     };
   }
 
@@ -303,6 +307,16 @@ class QuoteFixerSettingTab extends PluginSettingTab {
       .addToggle((t) =>
         t.setValue(this.plugin.settings.protectFrontmatter).onChange(async (value) => {
           this.plugin.settings.protectFrontmatter = value;
+          await this.plugin.saveSettings();
+        }),
+      );
+
+    new Setting(containerEl)
+      .setName('保护 HTML 与链接标题')
+      .setDesc('不修改 <div class="x"> 之类的 HTML 属性、<!-- 注释 -->、以及 [链接](url "标题") 的标题')
+      .addToggle((t) =>
+        t.setValue(this.plugin.settings.protectHtml).onChange(async (value) => {
+          this.plugin.settings.protectHtml = value;
           await this.plugin.saveSettings();
         }),
       );
