@@ -2,24 +2,77 @@
 
 > 修复 AI 输出文本中错误的引号,转换为规范的中英文弯引号。
 
-AI 倾向于使用直引号 `"` `'` 或不一致的弯引号(比如 `"..."` `"..."` 都是左引号),
+AI 倾向于使用直引号 `"` `'` 或不一致的弯引号(比如 `"…"` 都是左引号),
 而人类写作通常使用成对的左右弯引号。本工具能自动识别并修复这些问题。
+
+**两个前端,同一套算法**:
+
+| 入口 | 场景 | 说明 |
+| --- | --- | --- |
+| **Obsidian 插件** | 日常写作 / 日报 / 笔记 | 主入口,见下方「安装插件」 |
+| Python CLI / API | 批处理、脚本化、.docx | 保留,行为与插件完全一致 |
+
+两套实现共用同一份用例集 `tests/fixtures/quotes.json`,由 CI 式测试保证行为一致。
 
 ## ✨ 特性
 
 - ✅ 支持 **.txt / .md / .rst / .markdown / .text** 等纯文本
-- ✅ 支持 **.docx** (Word 文档,含表格、页眉页脚)
+- ✅ 支持 **.docx** (Word 文档,含表格、页眉页脚;跨 run 的引号也能正确配对)
 - ✅ 自动检测中/英文环境,选用合适的引号风格
 - ✅ 两种 CJK 风格可选:
-  - `curly`(默认):`"…"` `'…'`
+  - `curly`(默认):`“…”` `‘…’`
   - `corner`:`「…」` `『…』`
 - ✅ 智能修复 AI 典型错误:
   - 直引号 → 弯引号
-  - 双左引号 / 双右引号 → 正确开闭配对
-- ✅ **跳过 Markdown 代码块**(默认开启),不会破坏代码
+  - 双左引号 / 双右引号 → 正确开闭配对(必要时删除多写的那个)
+  - 弯直混用、嵌套引号
+- ✅ **按段落配对**:引号跨行也不会配错
+- ✅ **保护 Markdown 结构**:代码块、行内代码、数学公式、YAML frontmatter 都不会被动
+- ✅ 英文缩写撇号(`It's` → `It’s`)不会变成左单引号
 - ✅ 提供 Python API + 命令行工具
 
-## 📦 安装
+---
+
+## 📦 安装 Obsidian 插件(推荐)
+
+```bash
+# 1. 打包
+cd obsidian-plugin && npm install && npm run build
+
+# 2. 安装到 vault(会自动写进 community-plugins.json 并启用)
+cd .. && ./scripts/install-plugin.sh "/path/to/your/vault"
+```
+
+也可以直接把 `obsidian-plugin/` 目录里的 `manifest.json`、`main.js`、`styles.css`
+三个文件复制到 `<vault>/.obsidian/plugins/quote-fixer/`,再在
+「设置 → 第三方插件」里启用。
+
+### 插件命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `Quote Fixer: 修复当前文件的引号` | 修复当前正在编辑的整篇笔记 |
+| `Quote Fixer: 修复选中文字的引号` | 只修复选中的部分 |
+| `Quote Fixer: 切换中文引号风格` | 在 `“ ”` 与 `「 」` 之间切换 |
+| `Quote Fixer: 批量修复整个仓库的引号` | 扫描全部 Markdown 并批量修复(有确认弹窗) |
+
+左侧栏还有一个引号图标,点一下就是「修复当前文件」。
+修复时**光标位置与选区会被保留**,可以直接放在任何编辑流程里用。
+
+### 插件设置
+
+| 设置 | 默认 | 说明 |
+| --- | --- | --- |
+| 中文引号风格 | 弯引号 `“ ”` | 可切换为角引号 `「 」` |
+| 保护代码块 | 开 | `` ``` `` 围栏、缩进代码、行内 `code` 不动 |
+| 保护数学公式 | 开 | `$$ 块` 与 `$行内$` 不动 |
+| 保护 YAML frontmatter | 开 | 文件头 `---` 区域不动(**关掉会破坏 YAML**) |
+| 保存时自动修复 | 关 | 保存后自动修复该文件 |
+| 操作后弹出提示 | 开 | |
+
+---
+
+## 📦 安装 Python 包(批处理 / .docx)
 
 ```bash
 # 推荐:项目内虚拟环境(不污染全局)
@@ -43,15 +96,15 @@ from quote_fixer import fix_text
 
 # 中文
 print(fix_text('他说: "今天天气真好"。'))
-# 他说: "今天天气真好"。
+# 他说: “今天天气真好”。
 
 # 英文
 print(fix_text('He said: "hello world".'))
-# He said: "hello world".
+# He said: “hello world”.
 
 # 嵌套
 print(fix_text('"nested \'quotes\'" example'))
-# "nested 'quotes'" example
+# “nested ‘quotes’” example
 
 # 使用角引号风格
 print(fix_text('他说"你好"', cjk_style='corner'))
@@ -92,35 +145,49 @@ quote-fixer report.docx
 quote-fixer -i report.docx  # 原地修改
 ```
 
+---
+
 ## 🧠 工作原理
 
 ```
 输入文本
    ↓
-[Step 0] 归一化所有已知引号 → 占位符(编码"开/闭"和"单/双"信息)
+[Step 0] 切分 Markdown 结构:frontmatter / 代码块 / 公式 / 段落
    ↓
-[Step A] 栈式配对,决定直引号 " ' 的开/闭角色
+[Step 1] 把段落里的引号切成 token(弯引号自带开闭信息,直引号待定)
    ↓
-[Step B] 修复 AI 典型的"双开/双闭"模式
+[Step 2] 带代价的最优搜索(DFS + 记忆化)求解每个引号的开/闭角色
+         代价:保持已知角色 0 · 直引号违背上下文偏好 +6 · 同类弯引号嵌套 +25
+               删除重复引号 +20 · 闭引号无主 +100 · 段末未闭合 +12
    ↓
-[Step C] 根据上下文(CJK vs ASCII)选择最终字符
+[Step 3] 配对可行性剪枝(剩余同类引号必须够闭合已开的引号)
    ↓
+[Step 4] 按上下文(CJK vs ASCII)与风格渲染最终字符
 输出文本
 ```
 
-占位符使用 Unicode Private Use Area (`U+E000`-`U+E005`),确保不与原文冲突。
+第 2 步是关键:把「这段引号应该是开还是闭」变成一个带代价的最优标注问题,
+因此能同时处理双左、双右、弯直混用、嵌套这几类错误,而不是靠一堆正则补丁。
 
 ## 🧪 测试
 
 ```bash
-python -m unittest tests.test_core -v
+# Python(单元测试 + 跨语言共享用例)
+.venv/bin/python -m unittest discover -s tests -p "test_*.py"
+
+# Obsidian 插件(核心算法 + 插件层冒烟测试)
+cd obsidian-plugin && npm test
+
+# 重新生成共享用例集(改算法后)
+cd obsidian-plugin && npm run fixtures
 ```
 
 ## 📝 已知限制
 
-- **跨段配对**:一个段落开头的引号与上一段结尾配对的情况,本版本不支持(逐段处理)
-- **缩略词边界**:英文缩写如 `It's` 中的 `'` 会被当作单引号处理
-- **代码块检测**:仅识别 Markdown 风格的代码块,不识别 HTML `<code>` 标签
+- **引号跨段落配对**:一个段落开头的引号与上一段结尾配对的情况,本版本不支持(逐段处理)
+- **未闭合引号**:段落末尾多出来的直引号按「开引号」处理
+- **代码块检测**:仅识别 Markdown 风格的围栏代码块,不识别 HTML `<code>` 标签
+- **.docx**:只改文字,不改动样式;跨 run 的引号会按整段配对后再分配回各 run
 
 ## 📄 License
 

@@ -1,0 +1,20 @@
+{
+  "name": "obsidian-quote-fixer",
+  "version": "1.0.0",
+  "description": "修复 AI 输出文本中错误的引号,转换为规范的中英文弯引号",
+  "private": true,
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
+    "type-check": "tsc --noEmit --skipLibCheck",
+    "test": "npm run build && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test tests/core.test.ts && node --test tests/plugin.test.mjs",
+    "fixtures": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types scripts/gen-fixtures.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "builtin-modules": "^4.0.0",
+    "esbuild": "^0.24.2",
+    "obsidian": "^1.7.2",
+    "typescript": "^5.7.2"
+  }
+}

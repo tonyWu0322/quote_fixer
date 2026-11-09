@@ -6,69 +6,122 @@ quote_fixer.core
 设计思路
 --------
 AI 输出的文本中常出现以下引号问题:
-  1. 全部使用直引号 " ' 而非弯引号 " " ' '
-  2. 双左引号 " " ... " " (常见于中文 AI 文本)
-  3. 双右引号 " " ... " " (常见于英文 AI 文本)
+  1. 全部使用直引号 " ' 而非弯引号 “ ” ‘ ’
+  2. 双左引号 “ “ ... “ “(中文 AI 文本常见)
+  3. 双右引号 ” ” ... ” ”(英文 AI 文本常见)
   4. 已知弯引号与直引号混用,风格不统一
 
-本模块用"占位符 + 栈式配对"的方法修复:
-  - Step 0: 把所有已知的引号字符(无论开闭)归一为带"开闭/单双"信息的占位符
-  - Step A: 用栈式奇偶配对决定直引号的开闭角色
-  - Step B: 修复 AI 常见的"双开/双闭"模式
-  - Step C: 跨段平衡(简单情况)
-  - Step D: 根据上下文(中/英)渲染最终的左右弯引号
+本模块与 Obsidian 插件(obsidian-plugin/src/core.ts)使用同一套算法:
+  - Step 0: 把所有引号切成 token(已知引号自带开/闭信息,直引号待定)
+  - Step 1: 用「带代价的最优搜索」(DFS + 记忆化)求解每个引号的开/闭角色
+           代价模型能同时兼顾:保持已知引号、遵守上下文启发式、
+           避免同类引号嵌套、删除 AI 多写的重复引号
+  - Step 2: 按配对可行性剪枝,保证结果尽可能配平
+  - Step 3: 根据上下文(CJK vs ASCII)与风格渲染最终字符
 
-可选:跳过 Markdown 代码块(默认开启)
+可选:跳过 Markdown 代码块(默认开启)、数学公式、YAML frontmatter。
 """
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, Optional
+
+# 递归深度保护:DFS 深度 = 段落内引号数量
+sys.setrecursionlimit(max(sys.getrecursionlimit(), 10000))
+
+CjkStyle = Literal['curly', 'corner']
 
 # ---------------------------------------------------------------------------
-# 占位符 (使用 Unicode Private Use Area,确保不和原文冲突)
+# 引号字符表
 # ---------------------------------------------------------------------------
-_OD = '\uE000'  # open double    (已知双开)
-_CD = '\uE001'  # close double   (已知双闭)
-_OS = '\uE002'  # open single    (已知单开)
-_CS = '\uE003'  # close single   (已知单闭)
-_SD = '\uE004'  # straight double (直双,待定)
-_SS = '\uE005'  # straight single (直单,待定)
+_KIND_DOUBLE = 'double'
+_KIND_SINGLE = 'single'
 
-_PLACEHOLDERS: tuple[str, ...] = (_OD, _CD, _OS, _CS, _SD, _SS)
+_ROLE_OPEN = 'open'
+_ROLE_CLOSE = 'close'
 
-# 已知引号 → 占位符(已经编码了开/闭 + 单/双)
-_KNOWN_QUOTES: dict[str, str] = {
-    # 英文/通用 双
-    '\u201C': _OD,  # "
-    '\u201D': _CD,  # "
-    # 英文/通用 单
-    '\u2018': _OS,  # '
-    '\u2019': _CS,  # '
-    # CJK 角引号 双
-    '\u300C': _OD,  # 「
-    '\u300D': _CD,  # 」
-    # CJK 嵌套 单
-    '\u300E': _OS,  # 『
-    '\u300F': _CS,  # 』
-    # 法/俄/德 guillemets 双
-    '\u00AB': _OD,  # «
-    '\u00BB': _CD,  # »
-    # 德文下双
-    '\u201E': _OD,  # „
-    # 单下
-    '\u201A': _OS,  # ‚
-    '\u201B': _CS,  # ‛
-    # 中式直立双
-    '\u301D': _OD,  # 〝
-    '\u301E': _CD,  # 〞
-    # 重音符(常被当开单引号)
-    '\u0060': _OS,  # `
+
+@dataclass(frozen=True)
+class _KnownQuote:
+    kind: str
+    role: str
+
+
+# 已知引号(已自带开/闭 + 单/双信息)
+_KNOWN_QUOTES: dict[str, _KnownQuote] = {
+    '“': _KnownQuote(_KIND_DOUBLE, _ROLE_OPEN),    # "
+    '”': _KnownQuote(_KIND_DOUBLE, _ROLE_CLOSE),   # "
+    '‘': _KnownQuote(_KIND_SINGLE, _ROLE_OPEN),    # '
+    '’': _KnownQuote(_KIND_SINGLE, _ROLE_CLOSE),   # '
+    '「': _KnownQuote(_KIND_DOUBLE, _ROLE_OPEN),    # 「
+    '」': _KnownQuote(_KIND_DOUBLE, _ROLE_CLOSE),   # 」
+    '『': _KnownQuote(_KIND_SINGLE, _ROLE_OPEN),    # 『
+    '』': _KnownQuote(_KIND_SINGLE, _ROLE_CLOSE),   # 』
+    '«': _KnownQuote(_KIND_DOUBLE, _ROLE_OPEN),    # «
+    '»': _KnownQuote(_KIND_DOUBLE, _ROLE_CLOSE),   # »
+    '„': _KnownQuote(_KIND_DOUBLE, _ROLE_OPEN),    # „
+    '‚': _KnownQuote(_KIND_SINGLE, _ROLE_OPEN),    # ‚
+    '‛': _KnownQuote(_KIND_SINGLE, _ROLE_CLOSE),   # ‛
+    '〝': _KnownQuote(_KIND_DOUBLE, _ROLE_OPEN),   # 〝
+    '〞': _KnownQuote(_KIND_DOUBLE, _ROLE_CLOSE),  # 〞
 }
 
+_STRAIGHT_DOUBLE = '"'
+_STRAIGHT_SINGLE = "'"
+
+_CORNER_CHARS = frozenset('「」『』')
+
 # ---------------------------------------------------------------------------
-# 字符类型检测
+# 代价模型
+# ---------------------------------------------------------------------------
+_COST = {
+    'known_flip': 40,        # 违背已知引号(弯引号)自身角色
+    'straight_flip': 6,      # 违背直引号的上下文启发式偏好
+    'delete': 20,            # 删除一个重复引号
+    'unmatched_close': 100,  # 闭引号找不到对应开引号
+    'unclosed_open': 12,     # 段末仍未闭合的开引号
+    'same_kind_nest': 25,    # 同类弯引号嵌套(双左引号的典型形态)
+    'infeasible': 1_000_000,  # 违反配对可行性
+}
+
+_ASSIGN_APOS = 'apos'   # 英文撇号(渲染为 ')
+_ASSIGN_DELETE = 'delete'
+
+# ---------------------------------------------------------------------------
+# 占位符:保护行内代码 / 行内公式(Unicode 私有区)
+# ---------------------------------------------------------------------------
+_MASK_OPEN = ''
+_MASK_CLOSE = ''
+_MASK_DIGITS = ''
+
+_INLINE_CODE_RE = re.compile(r'(`+)([^`\n]*?)\1')
+_INLINE_MATH_RE = re.compile(r'\$[^$\n]+\$')
+_MASK_RE = re.compile(_MASK_OPEN + r'([' + _MASK_DIGITS + r']*)' + _MASK_CLOSE)
+
+
+def _encode_mask(index: int) -> str:
+    return _MASK_OPEN + ''.join(_MASK_DIGITS[int(d)] for d in str(index)) + _MASK_CLOSE
+
+
+def _decode_mask(seq: str) -> int:
+    return int(''.join(str(_MASK_DIGITS.index(ch)) for ch in seq))
+
+
+def _restore_mask(text: str, mapping: list[str]) -> str:
+    if not mapping:
+        return text
+
+    def repl(m: re.Match) -> str:
+        n = _decode_mask(m.group(1))
+        return mapping[n] if n < len(mapping) else m.group(0)
+
+    return _MASK_RE.sub(repl, text)
+
+
+# ---------------------------------------------------------------------------
+# 字符工具
 # ---------------------------------------------------------------------------
 def _is_cjk_char(ch: str) -> bool:
     """判断字符是否属于 CJK 文字。"""
@@ -88,136 +141,485 @@ def _is_cjk_char(ch: str) -> bool:
     )
 
 
-def _style_at(text: str, idx: int) -> Literal['cjk', 'ascii']:
-    """
-    根据 idx 位置的上下文判断该处应该用 CJK 风格引号还是 ASCII 风格引号。
-    策略:看左右最近一个非空白字符是否为 CJK。
-    """
+_ASCII_LETTER_RE = re.compile(r'[A-Za-z]')
+_ASCII_ALNUM_RE = re.compile(r'[A-Za-z0-9]')
+
+
+def _is_space(ch: str) -> bool:
+    return ch in ' \t\n\r'
+
+
+def _prev_significant(text: str, idx: int) -> Optional[str]:
     j = idx - 1
-    while j >= 0 and text[j] in ' \t':
+    while j >= 0:
+        if not _is_space(text[j]):
+            return text[j]
         j -= 1
-    if j >= 0 and text[j] not in _PLACEHOLDERS and _is_cjk_char(text[j]):
-        return 'cjk'
-    k = idx + 1
-    while k < len(text) and text[k] in ' \t':
-        k += 1
-    if k < len(text) and text[k] not in _PLACEHOLDERS and _is_cjk_char(text[k]):
-        return 'cjk'
-    return 'ascii'
+    return None
+
+
+def _next_significant(text: str, idx: int) -> Optional[str]:
+    for j in range(idx, len(text)):
+        if not _is_space(text[j]):
+            return text[j]
+    return None
 
 
 # ---------------------------------------------------------------------------
-# 归一化:把已知引号映射为占位符
+# Token 与角色求解
 # ---------------------------------------------------------------------------
-def _normalize(text: str) -> str:
-    out: list[str] = []
-    for ch in text:
-        if ch in _KNOWN_QUOTES:
-            out.append(_KNOWN_QUOTES[ch])
-        elif ch == '"':
-            out.append(_SD)
-        elif ch == "'":
-            out.append(_SS)
-        else:
-            out.append(ch)
-    return ''.join(out)
+@dataclass
+class _Token:
+    kind: str
+    known: Optional[str]
+    corner: bool
+    start: int
+    end: int
 
 
-# ---------------------------------------------------------------------------
-# 段落级处理
-# ---------------------------------------------------------------------------
-def _fix_paragraph(para: str, cjk_style: str) -> str:
-    # Step 0: 归一化已知引号为占位符
-    chars: list[str] = list(_normalize(para))
-
-    # Step A: 栈式配对决定直引号的开/闭角色
-    sd_positions = [i for i, c in enumerate(chars) if c == _SD]
-    sd_stack: list[int] = []
-    for pos in sd_positions:
-        if sd_stack:
-            chars[pos] = _CD
-            sd_stack.pop()
-        else:
-            chars[pos] = _OD
-            sd_stack.append(pos)
-
-    ss_positions = [i for i, c in enumerate(chars) if c == _SS]
-    ss_stack: list[int] = []
-    for pos in ss_positions:
-        if ss_stack:
-            chars[pos] = _CS
-            ss_stack.pop()
-        else:
-            chars[pos] = _OS
-            ss_stack.append(pos)
-
-    s = ''.join(chars)
-
-    # Step B: 修复 AI 常见的"双开/双闭"模式
-    # 形如 "  " (中间可有空白) → 第二个改成对应闭
-    s = re.sub(
-        _OD + r'([ \t]*)' + _OD,
-        lambda m: _OD + m.group(1) + _CD,
-        s,
-    )
-    s = re.sub(
-        _CD + r'([ \t]*)' + _CD,
-        lambda m: _CD + m.group(1) + _OD,
-        s,
-    )
-    s = re.sub(
-        _OS + r'([ \t]*)' + _OS,
-        lambda m: _OS + m.group(1) + _CS,
-        s,
-    )
-    s = re.sub(
-        _CS + r'([ \t]*)' + _CS,
-        lambda m: _CS + m.group(1) + _OS,
-        s,
-    )
-
-    # Step C: 渲染
-    return _render(s, cjk_style)
-
-
-# ---------------------------------------------------------------------------
-# 渲染:占位符 → 实际引号
-# ---------------------------------------------------------------------------
-def _render(text: str, cjk_style: str) -> str:
-    result: list[str] = []
+def _tokenize(text: str) -> list[_Token]:
+    tokens: list[_Token] = []
     for i, ch in enumerate(text):
-        if ch not in _PLACEHOLDERS:
-            result.append(ch)
-            continue
-        style = _style_at(text, i)
-        is_double = ch in (_OD, _CD)
-        is_open = ch in (_OD, _OS)
-        result.append(_pick_quote(is_open, is_double, style, cjk_style))
-    return ''.join(result)
+        known = _KNOWN_QUOTES.get(ch)
+        if known is not None:
+            tokens.append(_Token(known.kind, known.role, ch in _CORNER_CHARS, i, i + 1))
+        elif ch == _STRAIGHT_DOUBLE:
+            tokens.append(_Token(_KIND_DOUBLE, None, False, i, i + 1))
+        elif ch == _STRAIGHT_SINGLE:
+            tokens.append(_Token(_KIND_SINGLE, None, False, i, i + 1))
+    return tokens
 
 
-def _pick_quote(is_open: bool, is_double: bool,
-                style: str, cjk_style: str) -> str:
+def _top_kind(stack: str) -> Optional[str]:
+    if not stack:
+        return None
+    return _KIND_DOUBLE if stack[-1] in 'Dd' else _KIND_SINGLE
+
+
+def _top_is_known(stack: str) -> bool:
+    return bool(stack) and stack[-1] in 'DS'
+
+
+def _pending_count(stack: str, kind: str) -> int:
+    chars = 'Dd' if kind == _KIND_DOUBLE else 'Ss'
+    return sum(1 for c in stack if c in chars)
+
+
+def _solve_roles(tokens: list[_Token], text: str) -> list[str]:
+    """
+    求解每个引号的开/闭角色。
+
+    代价模型(越小越好):
+      - 保持已知引号原有角色:0
+      - 直引号符合上下文启发式:0
+      - 违背已知角色:+40(仅在必要时发生,用于修复双左/双右)
+      - 同类弯引号嵌套:+25
+      - 删除相邻重复引号:+20
+      - 闭引号无对应开引号:+100
+      - 段末未闭合:+12/个
+    """
+    n = len(tokens)
+    # 预计算:每个位置之后还有多少个同类引号
+    remaining: list[list[int]] = []
+    for kind in (_KIND_DOUBLE, _KIND_SINGLE):
+        rem = [0] * (n + 1)
+        for i in range(n - 1, -1, -1):
+            rem[i] = rem[i + 1] + (1 if tokens[i].kind == kind else 0)
+        remaining.append(rem)
+
+    def remaining_same_kind(i: int, kind: str) -> int:
+        idx = 0 if kind == _KIND_DOUBLE else 1
+        return remaining[idx][i + 1]
+
+    memo: dict[tuple[int, str], tuple[float, tuple[str, ...]]] = {}
+
+    def is_apostrophe_context(i: int) -> bool:
+        tok = tokens[i]
+        if tok.kind != _KIND_SINGLE:
+            return False
+        if not (tok.start > 0 and not _is_space(text[tok.start - 1])):
+            return False
+        prev = _prev_significant(text, tok.start)
+        nxt = _next_significant(text, tok.end)
+        return (
+            prev is not None and bool(_ASCII_LETTER_RE.match(prev))
+            and nxt is not None and bool(_ASCII_LETTER_RE.match(nxt))
+        )
+
+    def heuristic(i: int, stack: str) -> str:
+        tok = tokens[i]
+        if _top_kind(stack) == tok.kind:
+            # 栈顶是已知弯引号 → 直引号更可能是"内层引号"(弯外直内)
+            # 栈顶是直引号 → 按奇偶配对,当前应闭合
+            return _ROLE_OPEN if _top_is_known(stack) else _ROLE_CLOSE
+
+        prev = _prev_significant(text, tok.start)
+        nxt = _next_significant(text, tok.end)
+        attached = tok.start > 0 and not _is_space(text[tok.start - 1])
+
+        if is_apostrophe_context(i):
+            return _ASSIGN_APOS
+        if (
+            attached and prev is not None and bool(_ASCII_ALNUM_RE.match(prev))
+            and not (nxt is not None and bool(_ASCII_LETTER_RE.match(nxt)))
+        ):
+            return _ROLE_CLOSE
+        return _ROLE_OPEN
+
+    def candidates(i: int, stack: str) -> list[tuple[str, int]]:
+        tok = tokens[i]
+        out: list[tuple[str, int]] = []
+        if tok.known is not None:
+            if tok.known == _ROLE_CLOSE and is_apostrophe_context(i):
+                # 已知的右单引号,但实际是英文撇号(It's)—— 保持为撇号
+                out.append((_ASSIGN_APOS, 0))
+                out.append((_ROLE_CLOSE, _COST['straight_flip']))
+                out.append((_ROLE_OPEN, _COST['known_flip']))
+            else:
+                out.append((tok.known, 0))
+                out.append(
+                    (_ROLE_CLOSE if tok.known == _ROLE_OPEN else _ROLE_OPEN,
+                     _COST['known_flip'])
+                )
+        else:
+            pref = heuristic(i, stack)
+            out.append((pref, 0))
+            if pref == _ASSIGN_APOS:
+                out.append((_ROLE_OPEN, _COST['straight_flip']))
+                out.append((_ROLE_CLOSE, _COST['straight_flip']))
+            else:
+                out.append(
+                    (_ROLE_CLOSE if pref == _ROLE_OPEN else _ROLE_OPEN,
+                     _COST['straight_flip'])
+                )
+
+        # 删除候选:
+        #   a) 相邻的同类引号(AI 典型的"双引号"重复)
+        #   b) 同类开引号已经挂着(典型的"双左引号")
+        # 是否真的删除由配对可行性剪枝决定 —— 删掉之后仍能配平才会被选中。
+        adjacent_dup = (
+            i > 0
+            and tokens[i - 1].kind == tok.kind
+            and not text[tokens[i - 1].end:tok.start].strip()
+        )
+        if adjacent_dup or _pending_count(stack, tok.kind) > 0:
+            out.append((_ASSIGN_DELETE, _COST['delete']))
+        return out
+
+    def dfs(i: int, stack: str) -> tuple[float, tuple[str, ...]]:
+        if i == n:
+            return (len(stack) * _COST['unclosed_open'], ())
+        key = (i, stack)
+        hit = memo.get(key)
+        if hit is not None:
+            return hit
+
+        tok = tokens[i]
+        pending = _pending_count(stack, tok.kind)
+        remain = remaining_same_kind(i, tok.kind)
+        best: tuple[float, tuple[str, ...]] = (float('inf'), ())
+
+        for role, base_cost in candidates(i, stack):
+            extra = base_cost
+            next_stack = stack
+            feasible = True
+            if role == _ROLE_OPEN:
+                # 同类嵌套只在"已知弯引号套已知弯引号"时视为错误(典型双左引号)
+                if _top_kind(stack) == tok.kind and tok.known is not None:
+                    extra += _COST['same_kind_nest']
+                next_stack = stack + (
+                    ('D' if tok.known else 'd')
+                    if tok.kind == _KIND_DOUBLE
+                    else ('S' if tok.known else 's')
+                )
+                if remain < pending + 1:
+                    feasible = False
+            elif role == _ROLE_CLOSE:
+                if _top_kind(stack) != tok.kind:
+                    extra += _COST['unmatched_close']
+                else:
+                    next_stack = stack[:-1]
+                if pending < 1:
+                    feasible = False
+                if remain < pending - 1:
+                    feasible = False
+            else:
+                # delete / apos:不影响栈
+                if remain < pending:
+                    feasible = False
+            if not feasible:
+                extra += _COST['infeasible']
+
+            sub_cost, sub_roles = dfs(i + 1, next_stack)
+            total = extra + sub_cost
+            if total < best[0]:
+                best = (total, (role,) + sub_roles)
+
+        memo[key] = best
+        return best
+
+    return list(dfs(0, '')[1])
+
+
+# ---------------------------------------------------------------------------
+# 渲染
+# ---------------------------------------------------------------------------
+def _detect_cjk_context(text: str, pos: int) -> bool:
+    left = _prev_significant(text, pos)
+    if left and _is_cjk_char(left):
+        return True
+    # 从引号之后开始找,跳过引号自身
+    right = _next_significant(text, pos + 1)
+    if right and _is_cjk_char(right):
+        return True
+    return False
+
+
+def _pick_quote(role: str, kind: str, block_text: str, pos: int,
+                cjk_style: str) -> str:
     """
     根据开/闭、单/双、上下文风格、cjk_style 选择具体字符。
     cjk_style:
-      - 'curly'  → " " ' '  (GB/T 15834 标准)
+      - 'curly'  → “ ” ‘ ’  (GB/T 15834 标准)
       - 'corner' → 「 」 『 』 (CJK 角引号)
     """
-    if style == 'cjk' and cjk_style == 'corner':
-        if is_double:
-            return '\u300C' if is_open else '\u300D'   # 「 」
-        return '\u300E' if is_open else '\u300F'       # 『 』
+    if cjk_style == 'corner' and _detect_cjk_context(block_text, pos):
+        if kind == _KIND_DOUBLE:
+            return '「' if role == _ROLE_OPEN else '」'
+        return '『' if role == _ROLE_OPEN else '』'
+    if kind == _KIND_DOUBLE:
+        return '“' if role == _ROLE_OPEN else '”'
+    return '‘' if role == _ROLE_OPEN else '’'
 
-    # 默认 curly (Unicode 左右弯引号,中英文都用)
-    if is_double:
-        return '\u201C' if is_open else '\u201D'       # " "
-    return '\u2018' if is_open else '\u2019'           # ' '
+
+def _fix_block(body: str, cjk_style: str) -> str:
+    """修复一个 Markdown 块(段落)内的引号。"""
+    tokens = _tokenize(body)
+    if not tokens:
+        return body
+    roles = _solve_roles(tokens, body)
+
+    out: list[str] = []
+    cursor = 0
+    for tok, role in zip(tokens, roles):
+        out.append(body[cursor:tok.start])
+        cursor = tok.end
+        if role == _ASSIGN_DELETE:
+            continue
+        if role == _ASSIGN_APOS:
+            out.append('’')
+            continue
+        # 角引号在 curly 模式下保持原样:那是用户主动选的写法
+        if tok.corner and cjk_style == 'curly':
+            out.append(body[tok.start])
+            continue
+        out.append(_pick_quote(role, tok.kind, body, tok.start, cjk_style))
+    out.append(body[cursor:])
+    return ''.join(out)
+
+
+def fix_paragraph(text: str, cjk_style: str = 'curly') -> str:
+    """
+    把一段文本当作单个段落处理(不切分块、不做代码保护)。
+
+    docx 处理用这个入口:Word 的一个段落可能横跨多个 run,
+    先拼成整段再修,才不会配错引号。
+    """
+    return _fix_block(text, cjk_style)
 
 
 # ---------------------------------------------------------------------------
-# 公开 API
+# 行分类 / 块聚合
 # ---------------------------------------------------------------------------
+@dataclass
+class _ContentLine:
+    prefix: str
+    body: str
+
+
+_INDENT_RE = re.compile(r'^[ \t]*')
+_QUOTE_PREFIX_RE = re.compile(r'^(>[ \t]?)')
+_LIST_RE = re.compile(r'^([-*+]|\d{1,9}[.)])([ \t]+)')
+_HEADING_RE = re.compile(r'^#{1,6}(\s|$)')
+_TABLE_RE = re.compile(r'^\|')
+_HR_RE = re.compile(r'^(-{3,}|\*{3,}|_{3,})$')
+
+
+def _split_prefix(raw: str) -> _ContentLine:
+    """去掉缩进 / 块引用 / 列表标记。"""
+    rest = raw
+    prefix = ''
+
+    m = _INDENT_RE.match(rest)
+    assert m is not None
+    prefix += m.group(0)
+    rest = rest[len(m.group(0)):]
+
+    # 引用块标记(可多层)
+    while True:
+        m = _QUOTE_PREFIX_RE.match(rest)
+        if not m:
+            break
+        prefix += m.group(1)
+        rest = rest[len(m.group(1)):]
+        m2 = _INDENT_RE.match(rest)
+        assert m2 is not None
+        prefix += m2.group(0)
+        rest = rest[len(m2.group(0)):]
+
+    # 列表标记
+    m = _LIST_RE.match(rest)
+    if m:
+        prefix += m.group(0)
+        rest = rest[len(m.group(0)):]
+
+    return _ContentLine(prefix, rest)
+
+
+def _starts_new_block(body: str) -> bool:
+    """该行是否开启一个新的 Markdown 块。"""
+    t = body.strip()
+    if not t:
+        return True
+    if _HEADING_RE.match(t):
+        return True
+    if _LIST_RE.match(t):
+        return True
+    if _TABLE_RE.match(t):
+        return True
+    if _HR_RE.match(t):
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# 主流程
+# ---------------------------------------------------------------------------
+def fix_text(text: str,
+             cjk_style: CjkStyle = 'curly',
+             skip_code: bool = True,
+             protect_math: bool = True,
+             protect_frontmatter: bool = True) -> str:
+    """
+    修复文本中的引号。
+
+    Args:
+        text: 输入文本
+        cjk_style: 中文风格
+            - 'curly'  (默认) → “ ” ‘ ’
+            - 'corner'         → 「 」 『 』
+        skip_code: 是否跳过 Markdown 代码块(``` 围栏、缩进代码、行内 `code`)。默认 True。
+        protect_math: 是否保护数学公式($$ 块 / $行内$)。默认 True。
+        protect_frontmatter: 是否保护 YAML frontmatter。默认 True。
+
+    Returns:
+        修复后的文本
+    """
+    if not text:
+        return text
+
+    eol = '\r\n' if '\r\n' in text else '\n'
+    lines = re.split(r'\r?\n', text)
+
+    out: list[str] = [''] * len(lines)
+    prefixes: list[str] = [''] * len(lines)
+    bodies: list[str] = [''] * len(lines)
+    maps: list[list[str]] = [[] for _ in lines]
+
+    in_frontmatter = False
+    fence: Optional[str] = None
+    in_math = False
+    block: list[int] = []
+
+    def flush_block() -> None:
+        if not block:
+            return
+        joined = '\n'.join(bodies[i] for i in block)
+        fixed = _fix_block(joined, cjk_style).split('\n')
+        for k, line_idx in enumerate(block):
+            piece = fixed[k] if k < len(fixed) else ''
+            out[line_idx] = prefixes[line_idx] + _restore_mask(piece, maps[line_idx])
+        block.clear()
+
+    for i, raw in enumerate(lines):
+        trimmed = raw.strip()
+
+        # ---- YAML frontmatter ----
+        if protect_frontmatter and i == 0 and trimmed == '---':
+            in_frontmatter = True
+            out[i] = raw
+            continue
+        if in_frontmatter:
+            out[i] = raw
+            if trimmed in ('---', '...'):
+                in_frontmatter = False
+            continue
+
+        # ---- 代码围栏 ----
+        if fence is not None:
+            out[i] = raw
+            if trimmed.startswith(fence):
+                fence = None
+            continue
+        m = re.match(r'^(```+|~~~+)', trimmed)
+        if m and skip_code:
+            fence = m.group(1)
+            out[i] = raw
+            continue
+
+        # ---- 数学块 ----
+        if in_math:
+            out[i] = raw
+            if trimmed == '$$':
+                in_math = False
+            continue
+        if protect_math and trimmed == '$$':
+            in_math = True
+            out[i] = raw
+            continue
+
+        # ---- 缩进代码块(列表项的续行不算) ----
+        if skip_code and re.match(r'^(?: {4}|\t)', raw):
+            body = _split_prefix(raw).body
+            if not re.match(r'^(?:[-*+]|\d{1,9}[.)])\s+', body.strip()):
+                out[i] = raw
+                continue
+
+        # ---- 内容行 ----
+        mapping: list[str] = []
+        masked = raw
+        if skip_code:
+            def repl_code(m: re.Match) -> str:
+                mapping.append(m.group(0))
+                return _encode_mask(len(mapping) - 1)
+            masked = _INLINE_CODE_RE.sub(repl_code, masked)
+        if protect_math:
+            def repl_math(m: re.Match) -> str:
+                mapping.append(m.group(0))
+                return _encode_mask(len(mapping) - 1)
+            masked = _INLINE_MATH_RE.sub(repl_math, masked)
+
+        split = _split_prefix(masked)
+        prefixes[i] = split.prefix
+        bodies[i] = split.body
+        maps[i] = mapping
+
+        if not split.body.strip():
+            # 空白行:原样保留(注意不能丢掉行内的空格)
+            out[i] = raw
+            flush_block()
+            continue
+
+        is_quote_line = '>' in split.prefix
+        prev_is_quote = bool(block) and '>' in prefixes[block[-1]]
+        if block and not (is_quote_line and prev_is_quote) and _starts_new_block(split.body):
+            flush_block()
+        block.append(i)
+
+    flush_block()
+    return eol.join(out)
+
+
 @dataclass
 class QuoteFixer:
     """
@@ -231,94 +633,35 @@ class QuoteFixer:
     或直接:
         out = QuoteFixer(cjk_style='curly').run(text)
     """
-    cjk_style: Literal['curly', 'corner'] = 'curly'
+    cjk_style: CjkStyle = 'curly'
+    skip_code: bool = True
+    protect_math: bool = True
+    protect_frontmatter: bool = True
     _buffer: str = field(default='', init=False, repr=False)
 
     # 一次性处理整段文本
     def run(self, text: str) -> str:
-        out_paragraphs: list[str] = []
-        for para in text.split('\n'):
-            out_paragraphs.append(_fix_paragraph(para, self.cjk_style))
-        return '\n'.join(out_paragraphs)
+        return fix_text(
+            text,
+            cjk_style=self.cjk_style,
+            skip_code=self.skip_code,
+            protect_math=self.protect_math,
+            protect_frontmatter=self.protect_frontmatter,
+        )
 
     # 增量流式
     def feed(self, chunk: str) -> str:
         self._buffer += chunk
         if '\n' in self._buffer:
             head, _, self._buffer = self._buffer.partition('\n')
-            return _fix_paragraph(head, self.cjk_style)
+            return fix_paragraph(head, self.cjk_style)
         return ''
 
     def feed_paragraph(self, para: str) -> str:
-        return _fix_paragraph(para, self.cjk_style)
+        return fix_paragraph(para, self.cjk_style)
 
     def finish(self) -> str:
         if not self._buffer:
             return ''
         last, self._buffer = self._buffer, ''
-        return _fix_paragraph(last, self.cjk_style)
-
-
-def fix_text(text: str, cjk_style: Literal['curly', 'corner'] = 'curly',
-             skip_code: bool = True) -> str:
-    """
-    修复文本中的引号。
-
-    Args:
-        text: 输入文本
-        cjk_style: 中文风格
-            - 'curly'  (默认) → " " ' '
-            - 'corner'         → 「 」 『 』
-        skip_code: 是否跳过 Markdown 代码块(``` 包围的代码、4 空格缩进代码、
-                   行内 `code`)。默认 True。
-
-    Returns:
-        修复后的文本
-    """
-    if not skip_code:
-        return QuoteFixer(cjk_style=cjk_style).run(text)
-
-    # 分行,识别代码块并跳过
-    lines = text.split('\n')
-    in_code_block = False
-    out_lines: list[str] = []
-    for line in lines:
-        stripped = line.lstrip()
-        if stripped.startswith('```') or stripped.startswith('~~~'):
-            # 代码块边界
-            in_code_block = not in_code_block
-            out_lines.append(line)
-            continue
-        if in_code_block:
-            out_lines.append(line)
-            continue
-        # 缩进代码块(Markdown: 4 空格或 Tab)
-        if line.startswith('    ') or line.startswith('\t'):
-            out_lines.append(line)
-            continue
-        # 行内 `code` 保护
-        out_lines.append(_protect_inline_code(line, cjk_style))
-    return '\n'.join(out_lines)
-
-
-_INLINE_CODE_RE = re.compile(r'`[^`\n]+`')
-_PROTECT_OPEN = '\uE010'   # 不可与引号占位符冲突
-_PROTECT_CLOSE = '\uE011'
-
-
-def _protect_inline_code(line: str, cjk_style: str) -> str:
-    """
-    对一行中的行内代码 `foo` 内的引号不修复。
-    实现:把行内 code 用占位符 `\uE010NNNN\uE011` 替换,处理后再还原。
-    """
-    placeholders: list[str] = []
-
-    def repl(m: re.Match) -> str:
-        placeholders.append(m.group(0))
-        return f'{_PROTECT_OPEN}{len(placeholders)-1:04d}{_PROTECT_CLOSE}'
-
-    masked = _INLINE_CODE_RE.sub(repl, line)
-    fixed = _fix_paragraph(masked, cjk_style)
-    for i, code in enumerate(placeholders):
-        fixed = fixed.replace(f'{_PROTECT_OPEN}{i:04d}{_PROTECT_CLOSE}', code)
-    return fixed
+        return fix_paragraph(last, self.cjk_style)

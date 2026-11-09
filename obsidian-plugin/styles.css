@@ -1,0 +1,7 @@
+/* Quote Fixer 样式(目前仅做最小化处理,预留扩展点) */
+
+.quote-fixer-settings__hint {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  margin: 0 0 var(--size-4-3);
+}

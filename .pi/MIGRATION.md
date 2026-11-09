@@ -25,11 +25,12 @@
 - 默认跳过 Markdown 代码块（不破坏代码）
 - 文件划分：`quote_fixer/{__init__,core,docx_utils,cli}.py` + `tests/test_core.py` + `examples/before.txt`
 
-## 4. 当前状态（2026-11-07 已在 Linux 上跑通 ✅）
+## 4. 当前状态（2026-11-09 已在 Linux 上跑通，并重构为 Obsidian 插件 ✅）
 
 - 已是 git 仓库：首个提交 `e5f3661 feat: quote_fixer 初始版本（迁移自 Windows，含 MIGRATION.md）`
-- 已在 Linux 上验证：单元测试 23/23 通过，CLI（txt/md）与 `.docx` 处理均正常
+- 已在 Linux 上验证：Python 单元测试 30 项通过，CLI（txt/md）与 `.docx` 处理均正常
 - 虚拟环境：项目内 `.venv/`（uv 创建，CPython 3.12），已 `pip install -e .`（含 `python-docx`）
+- **2026-11-09 重构**：新增 `obsidian-plugin/`（TypeScript），与 Python 版共用一套算法与用例集
 
 Linux 上复现步骤：
 
@@ -37,7 +38,11 @@ Linux 上复现步骤：
 cd ~/Projects/quote_fixer
 uv venv --python 3.12                      # 或 python3 -m venv .venv
 UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/ uv pip install -e .
-.venv/bin/python -m unittest tests.test_core -v
+.venv/bin/python -m unittest discover -s tests -p "test_*.py"
+
+cd obsidian-plugin
+npm install --registry=https://registry.npmmirror.com
+npm test          # 打包 + 类型检查 + 核心算法测试 + 插件层冒烟测试
 ```
 
 - `requirements.txt` / `pyproject.toml` 已存在；`python-docx` 是 docx 支持的可选依赖
@@ -45,10 +50,14 @@ UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/ uv pip install -e .
 - `examples/before.txt` 是演示样例，可用 `quote-fixer` 命令跑一遍确认效果
 - `examples/2026-11-07.md` 已用本工具就地修复（16 个直双引号 → 弯引号），并验证幂等（再跑一次 0 改动）
 
-## 5. 可做的增强（尚未讨论过）
+## 5. 已完成 / 可做的增强
 
-- [ ] 表格 / 列表 / 代码围栏等 Markdown 结构的更精细上下文识别（引号配对不要跨段落）
-- [ ] 直引号在「强调」语义下的保留策略（如 Markdown 的 `**"x"**`）
+- [x] 表格 / 列表 / 代码围栏等 Markdown 结构的更精细上下文识别（引号配对按段落，不跨段落）
 - [x] 批量处理整个目录、原地写回与 `--dry-run`（`cli.py` 已实现 `-r` / `-i` / `--dry-run`）
-- [ ] 处理中英文混排时引号风格切换的边界（已按环境检测，但可再细化）
+- [x] 处理中英文混排时引号风格切换的边界（按 CJK 语境判定，角引号仅用于中文语境）
+- [x] **Obsidian 插件**（`obsidian-plugin/`，TypeScript + esbuild），命令/设置/光标保持齐全
+- [x] **跨语言共享用例集** `tests/fixtures/quotes.json`：Python 与 TS 两套实现跑同一份数据
+- [x] YAML frontmatter / 数学公式保护（前端旧版会把 frontmatter 里的 `"` 改掉，直接破坏 YAML）
 - [ ] CLI 的改动计数目前统计的是"文件数"，文案 `共修改 N 处` 易误读为"引号处数"
+- [ ] 插件的"保存时自动修复"基于 vault `modify` 事件，有一次额外的写盘
+- [ ] 插件未做 i18n（界面文案目前是中文）

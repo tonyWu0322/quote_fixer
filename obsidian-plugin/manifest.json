@@ -1,0 +1,9 @@
+{
+  "id": "quote-fixer",
+  "name": "Quote Fixer",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "修复 AI 输出文本中错误的引号,转换为规范的中英文弯引号。支持直引号、双左/双右引号、弯直混用的自动修复,并保护代码块、数学公式与 YAML frontmatter。",
+  "author": "yh wu",
+  "isDesktopOnly": false
+}

@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Union
 
-from .core import fix_text, QuoteFixer
+from .core import fix_paragraph, fix_text, QuoteFixer
 
 try:
     from docx import Document
@@ -23,19 +23,56 @@ except ImportError:
     Table = None
 
 
+_QUOTE_CHARS = frozenset('"\'“”‘’「」『』')
+
+
+def _redistribute(run_texts: list[str], fixed: str) -> list[str]:
+    """
+    把修复后的整段文本重新分配回各个 run。
+
+    引号修复只会把引号字符换成另一个引号字符(或删掉一个重复引号),
+    其余字符完全不变 —— 因此可以逐字符对齐后原样分配,
+    不会破坏 run 级别的格式(加粗、斜体、颜色等)。
+    """
+    out: list[str] = []
+    j = 0
+    for text in run_texts:
+        buf: list[str] = []
+        for ch in text:
+            if j < len(fixed) and fixed[j] == ch:
+                buf.append(ch)
+                j += 1
+            elif ch in _QUOTE_CHARS:
+                # 引号被改写(或被删除):取修复后对应的引号
+                if j < len(fixed) and fixed[j] in _QUOTE_CHARS:
+                    buf.append(fixed[j])
+                    j += 1
+                # 否则说明这个引号被删除,直接跳过
+            else:  # 理论上不会走到这里,保底原样保留
+                buf.append(ch)
+        out.append(''.join(buf))
+    return out
+
+
 def _fix_docx_paragraphs(paragraphs, fixer: QuoteFixer) -> int:
     """
-    修改一组段落里的引号,返回修改次数。
-    注意:我们只改每个 run 内部的文本,不动格式。
+    修改一组段落里的引号,返回修改的 run 数量。
+
+    注意:Word 的一个段落常常横跨多个 run(格式不同就会拆 run),
+    所以先把整段拼起来修复,再分配回各个 run —— 否则跨 run 的引号会配错。
     """
     changes = 0
     for p in paragraphs:
-        for run in p.runs:
-            if not run.text:
-                continue
-            new_text = fixer.run(run.text)
-            if new_text != run.text:
-                run.text = new_text
+        runs = [r for r in p.runs if r.text]
+        if not runs:
+            continue
+        original = ''.join(r.text for r in runs)
+        fixed = fix_paragraph(original, fixer.cjk_style)
+        if fixed == original:
+            continue
+        for run, text in zip(runs, _redistribute([r.text for r in runs], fixed)):
+            if run.text != text:
+                run.text = text
                 changes += 1
     return changes
 
