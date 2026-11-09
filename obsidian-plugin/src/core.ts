@@ -16,10 +16,16 @@
  * 该文件不依赖 Obsidian,可独立在 Node 中测试。
  */
 
-export type CjkStyle = 'curly' | 'corner';
+export type CjkStyle = 'curly' | 'corner' | 'split' | 'straight';
 
 export interface FixOptions {
-  /** 中文引号风格:curly = "" '' ; corner = 「」『』 */
+  /**
+   * 引号样式:
+   *   - 'curly'   全角弯引号:中文“内容” 英文“content”
+   *   - 'split'   中英分别:中文“内容” 英文"content"
+   *   - 'straight' 半角直引号:全部"content"
+   *   - 'corner'  CJK 角引号:中文「内容」 英文“content”
+   */
   cjkStyle?: CjkStyle;
   /** 是否保护代码块 / 行内代码(默认 true) */
   protectCode?: boolean;
@@ -600,7 +606,8 @@ function fixBlock(body: string, cjkStyle: CjkStyle): string {
     cursor = tok.end;
     if (role === 'delete') continue;
     if (role === 'apos') {
-      out += '’'; // 英文撇号:It’s
+      // 英文撇号:It’s / it's
+      out += cjkStyle === 'curly' || cjkStyle === 'corner' ? '’' : "'";
       continue;
     }
     // 角引号(「」『』)在 curly 模式下保持原样:那是用户主动选的写法
@@ -614,7 +621,9 @@ function fixBlock(body: string, cjkStyle: CjkStyle): string {
   return out;
 }
 
-/** 根据上下文(CJK / ASCII)与风格渲染引号 */
+/**
+ * 根据上下文(CJK / ASCII)与样式渲染引号。
+ */
 function renderQuote(
   role: Role,
   kind: Kind,
@@ -622,12 +631,38 @@ function renderQuote(
   pos: number,
   cjkStyle: CjkStyle,
 ): string {
-  if (detectCjkContext(blockText, pos) && cjkStyle === 'corner') {
-    if (kind === 'double') return role === 'open' ? '「' : '」';
-    return role === 'open' ? '『' : '』';
+  const cjk = detectCjkContext(blockText, pos);
+  const isOpen = role === 'open';
+
+  // 角引号:只在中文语境使用,英文语境仍用全角弯引号
+  if (cjkStyle === 'corner') {
+    if (cjk) {
+      if (kind === 'double') return isOpen ? '「' : '」';
+      return isOpen ? '『' : '』';
+    }
+    if (kind === 'double') return isOpen ? '“' : '”';
+    return isOpen ? '‘' : '’';
   }
-  if (kind === 'double') return role === 'open' ? '“' : '”';
-  return role === 'open' ? '‘' : '’';
+
+  // 中英分别:中文用全角弯引号,英文用半角直引号
+  if (cjkStyle === 'split') {
+    if (cjk) {
+      if (kind === 'double') return isOpen ? '“' : '”';
+      return isOpen ? '‘' : '’';
+    }
+    if (kind === 'double') return isOpen ? '"' : '"';
+    return isOpen ? "'" : "'";
+  }
+
+  // 半角直引号:一律用 " 和 '
+  if (cjkStyle === 'straight') {
+    if (kind === 'double') return '"';
+    return "'";
+  }
+
+  // 默认:全角弯引号
+  if (kind === 'double') return isOpen ? '“' : '”';
+  return isOpen ? '‘' : '’';
 }
 
 /** 引号所在位置是否是 CJK 语境 */

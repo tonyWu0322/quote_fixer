@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 interface Case {
   name: string;
   input: string;
-  options?: { cjk_style?: 'curly' | 'corner' };
+  options?: { cjk_style?: 'curly' | 'corner' | 'split' | 'straight' };
 }
 
 /** fixture 里用语言中立的 snake_case,调用时再转成各语言的关键字 */
@@ -83,6 +83,16 @@ const cases: Case[] = [
   { name: '角引号-中文', input: '他说: "今天天气真好"。', options: { cjk_style: 'corner' } },
   { name: '角引号-英文语境保持弯引号', input: 'He said: "hello".', options: { cjk_style: 'corner' } },
   { name: '角引号-嵌套', input: '"他说「你好」"', options: { cjk_style: 'corner' } },
+
+  // ---- 中英分别 ----
+  { name: '中英分别-中文', input: '他说: "今天天气真好"。', options: { cjk_style: 'split' } },
+  { name: '中英分别-英文', input: 'He said: "hello".', options: { cjk_style: 'split' } },
+  { name: '中英分别-中英混排', input: '他说"你好"，然后 he said "hi".', options: { cjk_style: 'split' } },
+
+  // ---- 半角直引号 ----
+  { name: '半角直引号-中文', input: '他说: "今天天气真好"。', options: { cjk_style: 'straight' } },
+  { name: '半角直引号-英文', input: 'He said: "hello".', options: { cjk_style: 'straight' } },
+  { name: '半角直引号-撇号', input: "It's a 'test'.", options: { cjk_style: 'straight' } },
 
   // ---- 真实场景 ----
   {

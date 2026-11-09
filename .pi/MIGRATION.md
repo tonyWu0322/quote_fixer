@@ -58,6 +58,9 @@ npm test          # 打包 + 类型检查 + 核心算法测试 + 插件层冒烟
 - [x] **Obsidian 插件**（`obsidian-plugin/`，TypeScript + esbuild），命令/设置/光标保持齐全
 - [x] **跨语言共享用例集** `tests/fixtures/quotes.json`：Python 与 TS 两套实现跑同一份数据
 - [x] YAML frontmatter / 数学公式保护（前端旧版会把 frontmatter 里的 `"` 改掉，直接破坏 YAML）
+- [x] 插件 GUI 快捷入口：左侧栏图标 + 底部状态栏按钮 + 编辑器右键菜单
+- [x] 四种引号样式：全角弯引号 / 中英分别 / 半角直引号 / CJK 角引号
+- [x] 移除"批量修复整个仓库"命令（实用性不足）
 - [ ] CLI 的改动计数目前统计的是"文件数"，文案 `共修改 N 处` 易误读为"引号处数"
 - [ ] 插件的"保存时自动修复"基于 vault `modify` 事件，有一次额外的写盘
 - [ ] 插件未做 i18n（界面文案目前是中文）

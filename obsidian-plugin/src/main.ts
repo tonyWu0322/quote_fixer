@@ -7,13 +7,12 @@ import {
   PluginSettingTab,
   Setting,
   TFile,
-  Modal,
 } from 'obsidian';
 
 import { fixText, CjkStyle, FixOptions } from './core';
 
 export interface QuoteFixerSettings {
-  /** 中文引号风格 */
+  /** 引号样式 */
   cjkStyle: CjkStyle;
   /** 保护代码块 / 行内代码 */
   protectCode: boolean;
@@ -27,8 +26,6 @@ export interface QuoteFixerSettings {
   fixOnSave: boolean;
   /** 操作后弹出提示 */
   showNotice: boolean;
-  /** 批量修复时是否包含附件目录之外的所有 markdown */
-  vaultScope: 'all' | 'modified';
 }
 
 const DEFAULT_SETTINGS: QuoteFixerSettings = {
@@ -39,21 +36,50 @@ const DEFAULT_SETTINGS: QuoteFixerSettings = {
   protectHtml: true,
   fixOnSave: false,
   showNotice: true,
-  vaultScope: 'all',
 };
+
+/** 状态栏按钮上的简短标记 */
+const STYLE_BADGE: Record<CjkStyle, string> = {
+  curly: '“”',
+  split: '中/英',
+  straight: '""',
+  corner: '「」',
+};
+
+/** 状态栏 tooltip / 提示语里的完整说明 */
+const STYLE_DESC: Record<CjkStyle, string> = {
+  curly: '全角弯引号:中文“内容” 英文“content”',
+  split: '中英分别:中文“内容” 英文"content"',
+  straight: '半角直引号:全部"content"',
+  corner: 'CJK 角引号:中文「内容」 英文“content”',
+};
+
+const STYLE_ORDER: CjkStyle[] = ['curly', 'split', 'straight', 'corner'];
 
 export default class QuoteFixerPlugin extends Plugin {
   settings: QuoteFixerSettings = { ...DEFAULT_SETTINGS };
   /** 防止"保存时自动修复"触发写入死循环 */
   private savingGuard = false;
+  private statusBar: HTMLElement | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
 
-    this.addRibbonIcon('quote', 'Quote Fixer:修复当前文件引号', async () => {
+    // ---- 左侧栏图标:一键修复当前文件 ----
+    this.addRibbonIcon('quote', 'Quote Fixer:修复当前文件的引号', async () => {
       await this.fixActiveFile();
     });
 
+    // ---- 底部状态栏:常驻快捷按钮,点一下就修当前文件 ----
+    this.statusBar = this.addStatusBarItem();
+    this.statusBar.addClass('mod-clickable');
+    this.statusBar.setAttribute('aria-label', 'Quote Fixer:修复当前文件的引号');
+    this.registerDomEvent(this.statusBar, 'click', () => {
+      void this.fixActiveFile();
+    });
+    this.updateStatusBar();
+
+    // ---- 命令 ----
     this.addCommand({
       id: 'fix-current-file',
       name: '修复当前文件的引号',
@@ -72,23 +98,29 @@ export default class QuoteFixerPlugin extends Plugin {
 
     this.addCommand({
       id: 'toggle-cjk-style',
-      name: '切换中文引号风格(弯引号 / 角引号)',
+      name: '切换引号样式',
       callback: async () => {
-        this.settings.cjkStyle = this.settings.cjkStyle === 'curly' ? 'corner' : 'curly';
+        const i = STYLE_ORDER.indexOf(this.settings.cjkStyle);
+        this.settings.cjkStyle = STYLE_ORDER[(i + 1) % STYLE_ORDER.length];
         await this.saveSettings();
-        new Notice(`中文引号风格:${this.settings.cjkStyle === 'curly' ? '“ ”' : '「 」'}`);
+        this.updateStatusBar();
+        new Notice(`引号样式:${STYLE_DESC[this.settings.cjkStyle]}`);
       },
     });
 
-    this.addCommand({
-      id: 'fix-vault',
-      name: '批量修复整个仓库的引号',
-      callback: async () => {
-        new ConfirmVaultModal(this.app, async () => {
-          await this.fixVault();
-        }).open();
-      },
-    });
+    // ---- 编辑器右键菜单 ----
+    // 用 editor-menu 事件而不是 registerEditorMenuItem:
+    // 后者要 Obsidian 1.4+,前者所有版本都支持
+    this.registerEvent(
+      this.app.workspace.on('editor-menu', (menu, editor) => {
+        menu.addItem((item) => {
+          item
+            .setTitle('修复引号')
+            .setIcon('quote')
+            .onClick(() => this.fixEditor(editor));
+        });
+      }),
+    );
 
     this.addSettingTab(new QuoteFixerSettingTab(this.app, this));
 
@@ -134,8 +166,15 @@ export default class QuoteFixerPlugin extends Plugin {
     };
   }
 
+  /** 更新底部状态栏按钮的标记与提示 */
+  updateStatusBar(): void {
+    if (!this.statusBar) return;
+    this.statusBar.setText(STYLE_BADGE[this.settings.cjkStyle]);
+    this.statusBar.title = `Quote Fixer — ${STYLE_DESC[this.settings.cjkStyle]}\n点击修复当前文件的引号`;
+  }
+
   // ------------------------------------------------------------------
-  // 修复当前文件
+  // 修复
   // ------------------------------------------------------------------
   async fixActiveFile(): Promise<void> {
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
@@ -143,7 +182,11 @@ export default class QuoteFixerPlugin extends Plugin {
       new Notice('没有活动的 Markdown 文件');
       return;
     }
-    const editor = view.editor;
+    this.fixEditor(view.editor);
+  }
+
+  /** 修复一个编辑器里的内容 */
+  private fixEditor(editor: Editor): void {
     const content = editor.getValue();
     const fixed = fixText(content, this.fixOptions());
     if (fixed === content) {
@@ -151,7 +194,7 @@ export default class QuoteFixerPlugin extends Plugin {
       return;
     }
     this.applyToEditor(editor, content, fixed);
-    if (this.settings.showNotice) new Notice('已修复当前文件的引号');
+    if (this.settings.showNotice) new Notice('已修复引号');
   }
 
   /** 修复选中的文字 */
@@ -162,7 +205,6 @@ export default class QuoteFixerPlugin extends Plugin {
       new Notice('请先选中要修复的文字');
       return;
     }
-    const content = editor.getValue();
     const selected = editor.getRange(from, to);
     const fixed = fixText(selected, this.fixOptions());
     if (fixed === selected) {
@@ -186,28 +228,6 @@ export default class QuoteFixerPlugin extends Plugin {
 
     editor.setValue(newText);
     editor.setSelection(posOf(newText, newFrom), posOf(newText, newTo));
-  }
-
-  // ------------------------------------------------------------------
-  // 批量修复
-  // ------------------------------------------------------------------
-  async fixVault(): Promise<void> {
-    const files = this.app.vault.getMarkdownFiles();
-    const notice = new Notice('正在修复整个仓库…', 0);
-    let changed = 0;
-    try {
-      for (const file of files) {
-        const content = await this.app.vault.read(file);
-        const fixed = fixText(content, this.fixOptions());
-        if (fixed !== content) {
-          await this.app.vault.modify(file, fixed);
-          changed++;
-        }
-      }
-    } finally {
-      notice.hide();
-    }
-    new Notice(`批量修复完成:${changed} / ${files.length} 个文件有改动`);
   }
 }
 
@@ -268,16 +288,24 @@ class QuoteFixerSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     new Setting(containerEl)
-      .setName('中文引号风格')
-      .setDesc('curly = “ ” ‘ ’(GB/T 15834);corner = 「 」『 』')
+      .setName('引号样式')
+      .setDesc(
+        '全角弯引号:中文“内容” 英文“content”\n' +
+          '中英分别:中文“内容” 英文"content"\n' +
+          '半角直引号:全部"content"\n' +
+          'CJK 角引号:中文「内容」 英文“content”',
+      )
       .addDropdown((dd) =>
         dd
-          .addOption('curly', '弯引号 “ ”')
-          .addOption('corner', '角引号 「 」')
+          .addOption('curly', '全角弯引号 “内容”')
+          .addOption('split', '中英分别 “内容” / "content"')
+          .addOption('straight', '半角直引号 "content"')
+          .addOption('corner', 'CJK 角引号 「内容」')
           .setValue(this.plugin.settings.cjkStyle)
           .onChange(async (value) => {
             this.plugin.settings.cjkStyle = value as CjkStyle;
             await this.plugin.saveSettings();
+            this.plugin.updateStatusBar();
           }),
       );
 
@@ -313,7 +341,9 @@ class QuoteFixerSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('保护 HTML 与链接标题')
-      .setDesc('不修改 <div class="x"> 之类的 HTML 属性、<!-- 注释 -->、以及 [链接](url "标题") 的标题')
+      .setDesc(
+        '不修改 <div class="x"> 之类的 HTML 属性、<!-- 注释 -->、以及 [链接](url "标题") 的标题',
+      )
       .addToggle((t) =>
         t.setValue(this.plugin.settings.protectHtml).onChange(async (value) => {
           this.plugin.settings.protectHtml = value;
@@ -339,38 +369,5 @@ class QuoteFixerSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
         }),
       );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 批量修复确认弹窗
-// ---------------------------------------------------------------------------
-class ConfirmVaultModal extends Modal {
-  constructor(app: App, private readonly onConfirm: () => void) {
-    super(app);
-  }
-
-  onOpen(): void {
-    const { contentEl } = this;
-    contentEl.createEl('h3', { text: '批量修复整个仓库' });
-    contentEl.createEl('p', {
-      text: '将扫描仓库中所有 Markdown 文件,把所有直引号 / 错误引号替换为成对的弯引号。文件修改后可通过 Git / Obsidian 文件恢复撤销。',
-    });
-    new Setting(contentEl).addButton((b) =>
-      b
-        .setButtonText('开始修复')
-        .setCta()
-        .onClick(async () => {
-          this.close();
-          await this.onConfirm();
-        }),
-    );
-    new Setting(contentEl).addButton((b) =>
-      b.setButtonText('取消').onClick(() => this.close()),
-    );
-  }
-
-  onClose(): void {
-    this.contentEl.empty();
   }
 }

@@ -459,7 +459,7 @@ function fixBlock(body, cjkStyle) {
     cursor = tok.end;
     if (role === "delete") continue;
     if (role === "apos") {
-      out += "\u2019";
+      out += cjkStyle === "curly" || cjkStyle === "corner" ? "\u2019" : "'";
       continue;
     }
     if (tok.corner && cjkStyle === "curly") {
@@ -472,12 +472,30 @@ function fixBlock(body, cjkStyle) {
   return out;
 }
 function renderQuote(role, kind, blockText, pos, cjkStyle) {
-  if (detectCjkContext(blockText, pos) && cjkStyle === "corner") {
-    if (kind === "double") return role === "open" ? "\u300C" : "\u300D";
-    return role === "open" ? "\u300E" : "\u300F";
+  const cjk = detectCjkContext(blockText, pos);
+  const isOpen = role === "open";
+  if (cjkStyle === "corner") {
+    if (cjk) {
+      if (kind === "double") return isOpen ? "\u300C" : "\u300D";
+      return isOpen ? "\u300E" : "\u300F";
+    }
+    if (kind === "double") return isOpen ? "\u201C" : "\u201D";
+    return isOpen ? "\u2018" : "\u2019";
   }
-  if (kind === "double") return role === "open" ? "\u201C" : "\u201D";
-  return role === "open" ? "\u2018" : "\u2019";
+  if (cjkStyle === "split") {
+    if (cjk) {
+      if (kind === "double") return isOpen ? "\u201C" : "\u201D";
+      return isOpen ? "\u2018" : "\u2019";
+    }
+    if (kind === "double") return isOpen ? '"' : '"';
+    return isOpen ? "'" : "'";
+  }
+  if (cjkStyle === "straight") {
+    if (kind === "double") return '"';
+    return "'";
+  }
+  if (kind === "double") return isOpen ? "\u201C" : "\u201D";
+  return isOpen ? "\u2018" : "\u2019";
 }
 function detectCjkContext(text, pos) {
   const left = prevSignificant(text, pos);
@@ -495,21 +513,41 @@ var DEFAULT_SETTINGS = {
   protectFrontmatter: true,
   protectHtml: true,
   fixOnSave: false,
-  showNotice: true,
-  vaultScope: "all"
+  showNotice: true
 };
+var STYLE_BADGE = {
+  curly: "\u201C\u201D",
+  split: "\u4E2D/\u82F1",
+  straight: '""',
+  corner: "\u300C\u300D"
+};
+var STYLE_DESC = {
+  curly: "\u5168\u89D2\u5F2F\u5F15\u53F7:\u4E2D\u6587\u201C\u5185\u5BB9\u201D \u82F1\u6587\u201Ccontent\u201D",
+  split: '\u4E2D\u82F1\u5206\u522B:\u4E2D\u6587\u201C\u5185\u5BB9\u201D \u82F1\u6587"content"',
+  straight: '\u534A\u89D2\u76F4\u5F15\u53F7:\u5168\u90E8"content"',
+  corner: "CJK \u89D2\u5F15\u53F7:\u4E2D\u6587\u300C\u5185\u5BB9\u300D \u82F1\u6587\u201Ccontent\u201D"
+};
+var STYLE_ORDER = ["curly", "split", "straight", "corner"];
 var QuoteFixerPlugin = class extends import_obsidian.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULT_SETTINGS };
     /** 防止"保存时自动修复"触发写入死循环 */
     this.savingGuard = false;
+    this.statusBar = null;
   }
   async onload() {
     await this.loadSettings();
-    this.addRibbonIcon("quote", "Quote Fixer:\u4FEE\u590D\u5F53\u524D\u6587\u4EF6\u5F15\u53F7", async () => {
+    this.addRibbonIcon("quote", "Quote Fixer:\u4FEE\u590D\u5F53\u524D\u6587\u4EF6\u7684\u5F15\u53F7", async () => {
       await this.fixActiveFile();
     });
+    this.statusBar = this.addStatusBarItem();
+    this.statusBar.addClass("mod-clickable");
+    this.statusBar.setAttribute("aria-label", "Quote Fixer:\u4FEE\u590D\u5F53\u524D\u6587\u4EF6\u7684\u5F15\u53F7");
+    this.registerDomEvent(this.statusBar, "click", () => {
+      void this.fixActiveFile();
+    });
+    this.updateStatusBar();
     this.addCommand({
       id: "fix-current-file",
       name: "\u4FEE\u590D\u5F53\u524D\u6587\u4EF6\u7684\u5F15\u53F7",
@@ -526,22 +564,22 @@ var QuoteFixerPlugin = class extends import_obsidian.Plugin {
     });
     this.addCommand({
       id: "toggle-cjk-style",
-      name: "\u5207\u6362\u4E2D\u6587\u5F15\u53F7\u98CE\u683C(\u5F2F\u5F15\u53F7 / \u89D2\u5F15\u53F7)",
+      name: "\u5207\u6362\u5F15\u53F7\u6837\u5F0F",
       callback: async () => {
-        this.settings.cjkStyle = this.settings.cjkStyle === "curly" ? "corner" : "curly";
+        const i = STYLE_ORDER.indexOf(this.settings.cjkStyle);
+        this.settings.cjkStyle = STYLE_ORDER[(i + 1) % STYLE_ORDER.length];
         await this.saveSettings();
-        new import_obsidian.Notice(`\u4E2D\u6587\u5F15\u53F7\u98CE\u683C:${this.settings.cjkStyle === "curly" ? "\u201C \u201D" : "\u300C \u300D"}`);
+        this.updateStatusBar();
+        new import_obsidian.Notice(`\u5F15\u53F7\u6837\u5F0F:${STYLE_DESC[this.settings.cjkStyle]}`);
       }
     });
-    this.addCommand({
-      id: "fix-vault",
-      name: "\u6279\u91CF\u4FEE\u590D\u6574\u4E2A\u4ED3\u5E93\u7684\u5F15\u53F7",
-      callback: async () => {
-        new ConfirmVaultModal(this.app, async () => {
-          await this.fixVault();
-        }).open();
-      }
-    });
+    this.registerEvent(
+      this.app.workspace.on("editor-menu", (menu, editor) => {
+        menu.addItem((item) => {
+          item.setTitle("\u4FEE\u590D\u5F15\u53F7").setIcon("quote").onClick(() => this.fixEditor(editor));
+        });
+      })
+    );
     this.addSettingTab(new QuoteFixerSettingTab(this.app, this));
     if (this.settings.fixOnSave) {
       this.registerEvent(
@@ -581,8 +619,15 @@ var QuoteFixerPlugin = class extends import_obsidian.Plugin {
       protectHtml: this.settings.protectHtml
     };
   }
+  /** 更新底部状态栏按钮的标记与提示 */
+  updateStatusBar() {
+    if (!this.statusBar) return;
+    this.statusBar.setText(STYLE_BADGE[this.settings.cjkStyle]);
+    this.statusBar.title = `Quote Fixer \u2014 ${STYLE_DESC[this.settings.cjkStyle]}
+\u70B9\u51FB\u4FEE\u590D\u5F53\u524D\u6587\u4EF6\u7684\u5F15\u53F7`;
+  }
   // ------------------------------------------------------------------
-  // 修复当前文件
+  // 修复
   // ------------------------------------------------------------------
   async fixActiveFile() {
     const view = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
@@ -590,7 +635,10 @@ var QuoteFixerPlugin = class extends import_obsidian.Plugin {
       new import_obsidian.Notice("\u6CA1\u6709\u6D3B\u52A8\u7684 Markdown \u6587\u4EF6");
       return;
     }
-    const editor = view.editor;
+    this.fixEditor(view.editor);
+  }
+  /** 修复一个编辑器里的内容 */
+  fixEditor(editor) {
     const content = editor.getValue();
     const fixed = fixText(content, this.fixOptions());
     if (fixed === content) {
@@ -598,7 +646,7 @@ var QuoteFixerPlugin = class extends import_obsidian.Plugin {
       return;
     }
     this.applyToEditor(editor, content, fixed);
-    if (this.settings.showNotice) new import_obsidian.Notice("\u5DF2\u4FEE\u590D\u5F53\u524D\u6587\u4EF6\u7684\u5F15\u53F7");
+    if (this.settings.showNotice) new import_obsidian.Notice("\u5DF2\u4FEE\u590D\u5F15\u53F7");
   }
   /** 修复选中的文字 */
   fixSelection(editor) {
@@ -608,7 +656,6 @@ var QuoteFixerPlugin = class extends import_obsidian.Plugin {
       new import_obsidian.Notice("\u8BF7\u5148\u9009\u4E2D\u8981\u4FEE\u590D\u7684\u6587\u5B57");
       return;
     }
-    const content = editor.getValue();
     const selected = editor.getRange(from, to);
     const fixed = fixText(selected, this.fixOptions());
     if (fixed === selected) {
@@ -630,27 +677,6 @@ var QuoteFixerPlugin = class extends import_obsidian.Plugin {
     const newTo = mapOffset(oldText, newText, oldTo);
     editor.setValue(newText);
     editor.setSelection(posOf(newText, newFrom), posOf(newText, newTo));
-  }
-  // ------------------------------------------------------------------
-  // 批量修复
-  // ------------------------------------------------------------------
-  async fixVault() {
-    const files = this.app.vault.getMarkdownFiles();
-    const notice = new import_obsidian.Notice("\u6B63\u5728\u4FEE\u590D\u6574\u4E2A\u4ED3\u5E93\u2026", 0);
-    let changed = 0;
-    try {
-      for (const file of files) {
-        const content = await this.app.vault.read(file);
-        const fixed = fixText(content, this.fixOptions());
-        if (fixed !== content) {
-          await this.app.vault.modify(file, fixed);
-          changed++;
-        }
-      }
-    } finally {
-      notice.hide();
-    }
-    new import_obsidian.Notice(`\u6279\u91CF\u4FEE\u590D\u5B8C\u6210:${changed} / ${files.length} \u4E2A\u6587\u4EF6\u6709\u6539\u52A8`);
   }
 };
 function offsetOf(editor, pos) {
@@ -685,10 +711,13 @@ var QuoteFixerSettingTab = class extends import_obsidian.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
-    new import_obsidian.Setting(containerEl).setName("\u4E2D\u6587\u5F15\u53F7\u98CE\u683C").setDesc("curly = \u201C \u201D \u2018 \u2019(GB/T 15834);corner = \u300C \u300D\u300E \u300F").addDropdown(
-      (dd) => dd.addOption("curly", "\u5F2F\u5F15\u53F7 \u201C \u201D").addOption("corner", "\u89D2\u5F15\u53F7 \u300C \u300D").setValue(this.plugin.settings.cjkStyle).onChange(async (value) => {
+    new import_obsidian.Setting(containerEl).setName("\u5F15\u53F7\u6837\u5F0F").setDesc(
+      '\u5168\u89D2\u5F2F\u5F15\u53F7:\u4E2D\u6587\u201C\u5185\u5BB9\u201D \u82F1\u6587\u201Ccontent\u201D\n\u4E2D\u82F1\u5206\u522B:\u4E2D\u6587\u201C\u5185\u5BB9\u201D \u82F1\u6587"content"\n\u534A\u89D2\u76F4\u5F15\u53F7:\u5168\u90E8"content"\nCJK \u89D2\u5F15\u53F7:\u4E2D\u6587\u300C\u5185\u5BB9\u300D \u82F1\u6587\u201Ccontent\u201D'
+    ).addDropdown(
+      (dd) => dd.addOption("curly", "\u5168\u89D2\u5F2F\u5F15\u53F7 \u201C\u5185\u5BB9\u201D").addOption("split", '\u4E2D\u82F1\u5206\u522B \u201C\u5185\u5BB9\u201D / "content"').addOption("straight", '\u534A\u89D2\u76F4\u5F15\u53F7 "content"').addOption("corner", "CJK \u89D2\u5F15\u53F7 \u300C\u5185\u5BB9\u300D").setValue(this.plugin.settings.cjkStyle).onChange(async (value) => {
         this.plugin.settings.cjkStyle = value;
         await this.plugin.saveSettings();
+        this.plugin.updateStatusBar();
       })
     );
     new import_obsidian.Setting(containerEl).setName("\u4FDD\u62A4\u4EE3\u7801\u5757").setDesc("\u4E0D\u4FEE\u6539 ``` \u4EE3\u7801\u5757\u3001\u7F29\u8FDB\u4EE3\u7801\u5757\u4E0E\u884C\u5185 `code` \u5185\u7684\u5F15\u53F7").addToggle(
@@ -709,7 +738,9 @@ var QuoteFixerSettingTab = class extends import_obsidian.PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
-    new import_obsidian.Setting(containerEl).setName("\u4FDD\u62A4 HTML \u4E0E\u94FE\u63A5\u6807\u9898").setDesc('\u4E0D\u4FEE\u6539 <div class="x"> \u4E4B\u7C7B\u7684 HTML \u5C5E\u6027\u3001<!-- \u6CE8\u91CA -->\u3001\u4EE5\u53CA [\u94FE\u63A5](url "\u6807\u9898") \u7684\u6807\u9898').addToggle(
+    new import_obsidian.Setting(containerEl).setName("\u4FDD\u62A4 HTML \u4E0E\u94FE\u63A5\u6807\u9898").setDesc(
+      '\u4E0D\u4FEE\u6539 <div class="x"> \u4E4B\u7C7B\u7684 HTML \u5C5E\u6027\u3001<!-- \u6CE8\u91CA -->\u3001\u4EE5\u53CA [\u94FE\u63A5](url "\u6807\u9898") \u7684\u6807\u9898'
+    ).addToggle(
       (t) => t.setValue(this.plugin.settings.protectHtml).onChange(async (value) => {
         this.plugin.settings.protectHtml = value;
         await this.plugin.saveSettings();
@@ -727,30 +758,5 @@ var QuoteFixerSettingTab = class extends import_obsidian.PluginSettingTab {
         await this.plugin.saveSettings();
       })
     );
-  }
-};
-var ConfirmVaultModal = class extends import_obsidian.Modal {
-  constructor(app, onConfirm) {
-    super(app);
-    this.onConfirm = onConfirm;
-  }
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.createEl("h3", { text: "\u6279\u91CF\u4FEE\u590D\u6574\u4E2A\u4ED3\u5E93" });
-    contentEl.createEl("p", {
-      text: "\u5C06\u626B\u63CF\u4ED3\u5E93\u4E2D\u6240\u6709 Markdown \u6587\u4EF6,\u628A\u6240\u6709\u76F4\u5F15\u53F7 / \u9519\u8BEF\u5F15\u53F7\u66FF\u6362\u4E3A\u6210\u5BF9\u7684\u5F2F\u5F15\u53F7\u3002\u6587\u4EF6\u4FEE\u6539\u540E\u53EF\u901A\u8FC7 Git / Obsidian \u6587\u4EF6\u6062\u590D\u64A4\u9500\u3002"
-    });
-    new import_obsidian.Setting(contentEl).addButton(
-      (b) => b.setButtonText("\u5F00\u59CB\u4FEE\u590D").setCta().onClick(async () => {
-        this.close();
-        await this.onConfirm();
-      })
-    );
-    new import_obsidian.Setting(contentEl).addButton(
-      (b) => b.setButtonText("\u53D6\u6D88").onClick(() => this.close())
-    );
-  }
-  onClose() {
-    this.contentEl.empty();
   }
 };

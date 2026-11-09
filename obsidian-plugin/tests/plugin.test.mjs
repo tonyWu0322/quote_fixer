@@ -23,6 +23,7 @@ class FakePlugin {
     this.commands = [];
     this.ribbons = [];
     this.settingTabs = [];
+    this.statusBars = [];
   }
   addCommand(cmd) {
     this.commands.push(cmd);
@@ -34,12 +35,46 @@ class FakePlugin {
   addSettingTab(tab) {
     this.settingTabs.push(tab);
   }
+  addStatusBarItem() {
+    const el = new FakeEl();
+    this.statusBars.push(el);
+    return el;
+  }
   registerEvent() {}
+  registerDomEvent(el, type, cb) {
+    el.addEventListener(type, cb);
+  }
   async loadData() {
     return this._data ?? null;
   }
   async saveData(data) {
     this._data = data;
+  }
+}
+
+/** 极简 DOM 元素替身 */
+class FakeEl {
+  constructor() {
+    this.text = '';
+    this.title = '';
+    this.classes = new Set();
+    this.attrs = {};
+    this.handlers = {};
+  }
+  addClass(c) {
+    this.classes.add(c);
+  }
+  setText(t) {
+    this.text = t;
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = v;
+  }
+  addEventListener(type, cb) {
+    this.handlers[type] = cb;
+  }
+  click() {
+    this.handlers.click?.();
   }
 }
 
@@ -172,9 +207,14 @@ class FakeEditor {
 
 function makeApp(editor) {
   const view = { editor, file: { path: 'a.md' } };
+  const workspaceHandlers = {};
   return {
     workspace: {
       getActiveViewOfType: () => view,
+      on: (name, cb) => {
+        workspaceHandlers[name] = cb;
+        return { name };
+      },
     },
     vault: {
       on: () => ({}),
@@ -182,6 +222,7 @@ function makeApp(editor) {
       read: async () => '',
       modify: async () => {},
     },
+    __workspaceHandlers: workspaceHandlers,
   };
 }
 
@@ -196,10 +237,67 @@ test('插件可以加载并注册命令', async () => {
   const ids = plugin.commands.map((c) => c.id);
   assert.ok(ids.includes('fix-current-file'));
   assert.ok(ids.includes('fix-selection'));
-  assert.ok(ids.includes('fix-vault'));
   assert.ok(ids.includes('toggle-cjk-style'));
+  // 批量修复仓库的命令已经移除
+  assert.ok(!ids.includes('fix-vault'));
+
   assert.equal(plugin.ribbons.length, 1);
+  assert.equal(plugin.ribbons[0].icon, 'quote');
   assert.equal(plugin.settingTabs.length, 1);
+
+  // 状态栏快捷按钮
+  assert.equal(plugin.statusBars.length, 1);
+  assert.equal(plugin.statusBars[0].text, '“”');
+  assert.ok(plugin.statusBars[0].classes.has('mod-clickable'));
+});
+
+test('状态栏按钮点击即修复当前文件', async () => {
+  const editor = new FakeEditor('他说: "今天天气真好"。');
+  const app = makeApp(editor);
+  const plugin = new QuoteFixerPlugin(app, { id: 'quote-fixer' });
+  await plugin.onload();
+
+  plugin.statusBars[0].click();
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(editor.getValue(), '他说: “今天天气真好”。');
+});
+
+test('编辑器右键菜单:修复引号', async () => {
+  const editor = new FakeEditor('He said: "hello".');
+  const app = makeApp(editor);
+  const plugin = new QuoteFixerPlugin(app, { id: 'quote-fixer' });
+  await plugin.onload();
+
+  // 触发 editor-menu 事件,拿到菜单里注册的 item
+  let added = null;
+  const menu = {
+    addItem: (cb) => {
+      added = {
+        title: '',
+        icon: '',
+        click: null,
+        setTitle(t) {
+          this.title = t;
+          return this;
+        },
+        setIcon(i) {
+          this.icon = i;
+          return this;
+        },
+        onClick(fn) {
+          this.click = fn;
+          return this;
+        },
+      };
+      cb(added);
+    },
+  };
+  app.__workspaceHandlers['editor-menu'](menu, editor, {});
+  assert.equal(added.title, '修复引号');
+  assert.equal(added.icon, 'quote');
+  added.click();
+  assert.equal(editor.getValue(), 'He said: “hello”.');
 });
 
 test('修复当前文件:直引号变成弯引号', async () => {
@@ -239,7 +337,7 @@ test('修复选区', async () => {
   assert.equal(editor.getValue(), '前 “引用” 后');
 });
 
-test('切换引号风格会写回设置', async () => {
+test('切换引号样式会写回设置', async () => {
   const app = makeApp(new FakeEditor(''));
   const plugin = new QuoteFixerPlugin(app, { id: 'quote-fixer' });
   await plugin.onload();
@@ -247,14 +345,37 @@ test('切换引号风格会写回设置', async () => {
 
   const cmd = plugin.commands.find((c) => c.id === 'toggle-cjk-style');
   await cmd.callback();
-  assert.equal(plugin.settings.cjkStyle, 'corner');
+  assert.equal(plugin.settings.cjkStyle, 'split');
+  assert.equal(plugin.statusBars[0].text, '中/英');
 
-  // 角引号风格下中文语境用「」
-  const editor = new FakeEditor('他说: "今天天气真好"。');
-  const app2 = makeApp(editor);
-  const plugin2 = new QuoteFixerPlugin(app2, { id: 'quote-fixer' });
-  await plugin2.onload();
-  plugin2.settings.cjkStyle = 'corner';
-  await plugin2.commands.find((c) => c.id === 'fix-current-file').callback();
-  assert.equal(editor.getValue(), '他说: 「今天天气真好」。');
+  await cmd.callback();
+  assert.equal(plugin.settings.cjkStyle, 'straight');
+  await cmd.callback();
+  assert.equal(plugin.settings.cjkStyle, 'corner');
+  await cmd.callback();
+  assert.equal(plugin.settings.cjkStyle, 'curly');
+});
+
+test('四种引号样式', async () => {
+  const cases = [
+    ['curly', '他说: "你好"。', '他说: “你好”。', 'He said: "hi".', 'He said: “hi”.'],
+    ['split', '他说: "你好"。', '他说: “你好”。', 'He said: "hi".', 'He said: "hi".'],
+    ['straight', '他说: "你好"。', '他说: "你好"。', 'He said: "hi".', 'He said: "hi".'],
+    ['corner', '他说: "你好"。', '他说: 「你好」。', 'He said: "hi".', 'He said: “hi”.'],
+  ];
+  for (const [style, cnIn, cnOut, enIn, enOut] of cases) {
+    const editor = new FakeEditor(cnIn);
+    const plugin = new QuoteFixerPlugin(makeApp(editor), { id: 'quote-fixer' });
+    await plugin.onload();
+    plugin.settings.cjkStyle = style;
+    await plugin.commands.find((c) => c.id === 'fix-current-file').callback();
+    assert.equal(editor.getValue(), cnOut, `中文语境 / ${style}`);
+
+    const editor2 = new FakeEditor(enIn);
+    const plugin2 = new QuoteFixerPlugin(makeApp(editor2), { id: 'quote-fixer' });
+    await plugin2.onload();
+    plugin2.settings.cjkStyle = style;
+    await plugin2.commands.find((c) => c.id === 'fix-current-file').callback();
+    assert.equal(editor2.getValue(), enOut, `英文语境 / ${style}`);
+  }
 });

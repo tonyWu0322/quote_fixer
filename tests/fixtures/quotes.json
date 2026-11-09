@@ -284,6 +284,54 @@
       "expected": "「他说「你好」」"
     },
     {
+      "name": "中英分别-中文",
+      "input": "他说: \"今天天气真好\"。",
+      "options": {
+        "cjk_style": "split"
+      },
+      "expected": "他说: “今天天气真好”。"
+    },
+    {
+      "name": "中英分别-英文",
+      "input": "He said: \"hello\".",
+      "options": {
+        "cjk_style": "split"
+      },
+      "expected": "He said: \"hello\"."
+    },
+    {
+      "name": "中英分别-中英混排",
+      "input": "他说\"你好\"，然后 he said \"hi\".",
+      "options": {
+        "cjk_style": "split"
+      },
+      "expected": "他说“你好”，然后 he said \"hi\"."
+    },
+    {
+      "name": "半角直引号-中文",
+      "input": "他说: \"今天天气真好\"。",
+      "options": {
+        "cjk_style": "straight"
+      },
+      "expected": "他说: \"今天天气真好\"。"
+    },
+    {
+      "name": "半角直引号-英文",
+      "input": "He said: \"hello\".",
+      "options": {
+        "cjk_style": "straight"
+      },
+      "expected": "He said: \"hello\"."
+    },
+    {
+      "name": "半角直引号-撇号",
+      "input": "It's a 'test'.",
+      "options": {
+        "cjk_style": "straight"
+      },
+      "expected": "It's a 'test'."
+    },
+    {
       "name": "日报长段落",
       "input": " 配套的\"历史知识小卡片\"公共事件已经形成一个小型的知识库体系，目前收录雷锋、解放日报、牛奶站、上山下乡、纺织厂、工分等条目。数据层方面，9位 npc 的好感度与 \"智识\" 等属性变量，配合若干剧情开关构成 38 个状态位，为剧本增添了“千人千面”的更多可能性。",
       "options": {},

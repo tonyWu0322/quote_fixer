@@ -31,7 +31,7 @@ from typing import Literal, Optional
 # 递归深度保护:DFS 深度 = 段落内引号数量
 sys.setrecursionlimit(max(sys.getrecursionlimit(), 10000))
 
-CjkStyle = Literal['curly', 'corner']
+CjkStyle = Literal['curly', 'corner', 'split', 'straight']
 
 # ---------------------------------------------------------------------------
 # 引号字符表
@@ -384,16 +384,42 @@ def _pick_quote(role: str, kind: str, block_text: str, pos: int,
     """
     根据开/闭、单/双、上下文风格、cjk_style 选择具体字符。
     cjk_style:
-      - 'curly'  → “ ” ‘ ’  (GB/T 15834 标准)
-      - 'corner' → 「 」 『 』 (CJK 角引号)
+      - 'curly'   全角弯引号:中文“内容” 英文“content”
+      - 'split'   中英分别:中文“内容” 英文"content"
+      - 'straight' 半角直引号:全部"content"
+      - 'corner'  CJK 角引号:中文「内容」 英文“content”
     """
-    if cjk_style == 'corner' and _detect_cjk_context(block_text, pos):
+    cjk = _detect_cjk_context(block_text, pos)
+    is_open = role == _ROLE_OPEN
+
+    # 角引号:只在中文语境使用,英文语境仍用全角弯引号
+    if cjk_style == 'corner':
+        if cjk:
+            if kind == _KIND_DOUBLE:
+                return '「' if is_open else '」'
+            return '『' if is_open else '』'
         if kind == _KIND_DOUBLE:
-            return '「' if role == _ROLE_OPEN else '」'
-        return '『' if role == _ROLE_OPEN else '』'
+            return '“' if is_open else '”'
+        return '‘' if is_open else '’'
+
+    # 中英分别:中文用全角弯引号,英文用半角直引号
+    if cjk_style == 'split':
+        if cjk:
+            if kind == _KIND_DOUBLE:
+                return '“' if is_open else '”'
+            return '‘' if is_open else '’'
+        if kind == _KIND_DOUBLE:
+            return '"'
+        return "'"
+
+    # 半角直引号:一律用 " 和 '
+    if cjk_style == 'straight':
+        return '"' if kind == _KIND_DOUBLE else "'"
+
+    # 默认:全角弯引号
     if kind == _KIND_DOUBLE:
-        return '“' if role == _ROLE_OPEN else '”'
-    return '‘' if role == _ROLE_OPEN else '’'
+        return '“' if is_open else '”'
+    return '‘' if is_open else '’'
 
 
 def _fix_block(body: str, cjk_style: str) -> str:
@@ -411,7 +437,8 @@ def _fix_block(body: str, cjk_style: str) -> str:
         if role == _ASSIGN_DELETE:
             continue
         if role == _ASSIGN_APOS:
-            out.append('’')
+            # 英文撇号:It’s / it's
+            out.append('’' if cjk_style in ('curly', 'corner') else "'")
             continue
         # 角引号在 curly 模式下保持原样:那是用户主动选的写法
         if tok.corner and cjk_style == 'curly':

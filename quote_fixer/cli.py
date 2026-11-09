@@ -68,9 +68,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         '--cjk-style',
-        choices=['curly', 'corner'],
+        choices=['curly', 'split', 'straight', 'corner'],
         default='curly',
-        help='CJK 风格:curly → " "(默认) ; corner → 「 」',
+        help='引号样式:curly → 全角弯引号 “ ”(默认);split → 中英分别 “ ” / " ";'
+             'straight → 半角直引号 " ";corner → CJK 角引号 「 」',
     )
     parser.add_argument(
         '--dry-run',
