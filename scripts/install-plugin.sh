@@ -2,7 +2,7 @@
 #
 # 把 Quote Fixer 插件安装到指定的 Obsidian vault。
 #
-#   ./scripts/install-plugin.sh "/home/you/Documents/6810/diary"
+#   ./scripts/install-plugin.sh "~/Documents/我的vault"
 #
 # 做的事:
 #   1. 先打包(如果 node 依赖已安装)
