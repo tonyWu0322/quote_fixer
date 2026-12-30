@@ -206,3 +206,11 @@ cd obsidian-plugin && npm run fixtures
 ## 📄 License
 
 MIT
+
+## 🔗 相关项目
+
+- [mattkleinberg/smart-quotes-fixer](https://github.com/mattkleinberg/smart-quotes-fixer) —— 简单的智能引号转换
+- [WPPlugins/smart-quote-fixer](https://github.com/WPPlugins/smart-quote-fixer) —— WordPress 端的反向转换
+
+本项目的差异点：**修的是 AI 写错的引号**（双左引号、双右引号、弯直混用、嵌套），
+而不是把直引号机械转成弯引号；并按中/英文境选择风格、保护 Markdown 结构与缩写撇号。
